@@ -1,0 +1,12 @@
+node_modules/
+data/raw/
+data/exported/
+dist/
+.env
+.env.*
+!.env.example
+.omega/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.DS_Store
