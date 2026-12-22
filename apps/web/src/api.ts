@@ -46,9 +46,12 @@ export async function fetchHealth(signal?: AbortSignal): Promise<HealthResult> {
 }
 
 export async function fetchCatalog(query: string, limit: number, signal?: AbortSignal): Promise<CatalogResult> {
-  const params = new URLSearchParams({ limit: String(limit) });
-  if (query.trim()) params.set("q", query.trim());
-  const res = await fetch(`/api/scene/catalog?${params.toString()}`, { signal });
+  const safeLimit = Math.max(1, Math.min(500, Math.trunc(limit) || 200));
+  const url = new URL("/api/scene/catalog", window.location.origin);
+  url.searchParams.set("limit", String(safeLimit));
+  const trimmed = query.trim();
+  if (trimmed) url.searchParams.set("q", trimmed);
+  const res = await fetch(url.pathname + url.search, { signal });
   if (!res.ok) throw new Error(`Catalog request failed (${res.status})`);
   return (await res.json()) as CatalogResult;
 }

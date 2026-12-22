@@ -254,6 +254,57 @@ def build_inventory(blend_path, ta2_path):
     }
 
 
+BODY_SYSTEM_COLLECTIONS = (
+    "1: Skeletal system",
+    "3: Joints",
+    "4: Muscular system",
+    "5: Cardiovascular system",
+    "6: Lymphoid organs",
+    "7: Nervous system & Sense organs",
+    "8: Visceral systems",
+)
+EXCLUDED_HELPER_SUFFIXES = (".g", ".j", ".t", ".s", ".st", ".i")
+
+
+def select_body_system_objects():
+    """Select only untouched anatomical meshes and curves inside body systems."""
+    scene_col = bpy.context.scene.collection
+    selected = []
+    seen = set()
+    by_collection = {}
+
+    for col_name in BODY_SYSTEM_COLLECTIONS:
+        col = scene_col.children.get(col_name)
+        if col is None:
+            by_collection[col_name] = 0
+            continue
+        count = 0
+        for obj in col.all_objects:
+            if obj.name in seen:
+                continue
+            if obj.type not in ("MESH", "CURVE"):
+                continue
+            if obj.name.endswith(EXCLUDED_HELPER_SUFFIXES):
+                continue
+            if obj.type == "MESH" and (obj.data is None or len(obj.data.polygons) == 0):
+                continue
+            if obj.type == "CURVE" and (obj.data is None or len(obj.data.splines) == 0):
+                continue
+            seen.add(obj.name)
+            selected.append(obj)
+            count += 1
+        by_collection[col_name] = count
+
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in selected:
+        obj.hide_viewport = False
+        obj.hide_set(False)
+        obj.hide_select = False
+        obj.select_set(True)
+
+    return selected, by_collection
+
+
 def main():
     out_glb, out_inv = parse_args()
     blend_path = bpy.data.filepath
@@ -264,14 +315,26 @@ def main():
 
     print(f"[raw-export] Inspecting untouched blend: {blend_path}")
     inventory = build_inventory(blend_path, ta2_path)
+
+    selected, by_collection = select_body_system_objects()
+    inventory["export_filter"] = {
+        "mode": "body_systems_only",
+        "collections": list(BODY_SYSTEM_COLLECTIONS),
+        "excluded_suffixes": list(EXCLUDED_HELPER_SUFFIXES),
+        "exported_body_systems_count": len(selected),
+        "exported_by_collection": by_collection,
+    }
+    print(f"[raw-export] Selected {len(selected)} body-system objects across {len(BODY_SYSTEM_COLLECTIONS)} collections")
+
     with open(out_inv, "w", encoding="utf-8") as f:
         json.dump(inventory, f, indent=2)
     print(f"[raw-export] Wrote inventory to {out_inv}")
 
-    print(f"[raw-export] Exporting untouched GLB to {out_glb}")
+    print(f"[raw-export] Exporting untouched body-systems GLB to {out_glb}")
     bpy.ops.export_scene.gltf(
         filepath=out_glb,
         export_format="GLB",
+        use_selection=True,
         export_draco_mesh_compression_enable=False,
         export_yup=True,
         export_apply=False,

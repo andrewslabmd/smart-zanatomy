@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
-import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 import {
   assistantOutputSchema,
@@ -65,8 +67,19 @@ export function buildPrompt(request: ChatRequest, candidateNames: readonly strin
 }
 
 function stripCodeFence(text: string): string {
-  const match = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text.trim());
-  return match?.[1] ?? text.trim();
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("```") || !trimmed.endsWith("```")) {
+    return trimmed;
+  }
+  const firstNewline = trimmed.indexOf("\n");
+  if (firstNewline === -1) {
+    return trimmed;
+  }
+  const header = trimmed.slice(3, firstNewline).trim().toLowerCase();
+  if (header !== "" && header !== "json") {
+    return trimmed;
+  }
+  return trimmed.slice(firstNewline + 1, trimmed.length - 3).trim();
 }
 
 /** Parses the first JSON object found in a model answer. */
@@ -105,10 +118,30 @@ export function parseClaudeEnvelope(stdout: string): string {
   return envelope.result;
 }
 
+function resolveClaudeBinary(): string {
+  const candidates = [
+    join(homedir(), ".local", "bin", "claude"),
+    "/opt/homebrew/bin/claude",
+    "/usr/local/bin/claude",
+    "/usr/bin/claude",
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  throw new Error("claude CLI binary not found in standard install locations");
+}
+
 /** Runs the local `claude` CLI. The prompt goes over stdin; no shell is involved. */
 export const runClaude: ClaudeRunner = (prompt) =>
   new Promise<string>((resolve, reject) => {
-    const child = spawn("claude", [...CLAUDE_ARGS], { stdio: ["pipe", "pipe", "pipe"], cwd: tmpdir() });
+    let claudeBin: string;
+    try {
+      claudeBin = resolveClaudeBinary();
+    } catch (error) {
+      reject(error instanceof Error ? error : new Error(String(error)));
+      return;
+    }
+    const child = spawn(claudeBin, [...CLAUDE_ARGS], { stdio: ["pipe", "pipe", "pipe"], cwd: tmpdir() });
     let stdout = "";
     let stderr = "";
     let settled = false;

@@ -116,7 +116,7 @@ export function applyCommand(state: SceneState, command: SceneCommand): SceneSta
 }
 
 export function applyCommands(state: SceneState, commands: readonly SceneCommand[]): SceneState {
-  return commands.reduce(applyCommand, state);
+  return commands.reduce((current, command) => applyCommand(current, command), state);
 }
 
 export function createVisibilityResolver(state: SceneState): (name: string) => Visibility {
