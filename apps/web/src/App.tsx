@@ -18,7 +18,7 @@ import { useGlbModel } from "./useGlbModel";
 import { Viewer } from "./Viewer";
 
 const MB = 1024 * 1024;
-const EXPECTED_MODEL_MB = 155;
+const EXPECTED_MODEL_MB = 115;
 const HISTORY_TURNS = 10;
 
 export default function App() {
@@ -29,16 +29,23 @@ export default function App() {
   const [pending, setPending] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [rawNodeCount, setRawNodeCount] = useState<number | null>(null);
+  const [modelUrl, setModelUrl] = useState<string | null>(null);
   const nextMessageId = useRef(1);
 
-  const model = useGlbModel(MODEL_URL);
+  const model = useGlbModel(modelUrl);
   const registry = model.kind === "ready" ? model.registry : null;
 
   useEffect(() => {
     const controller = new AbortController();
     fetchHealth(controller.signal)
-      .then((health) => setRawNodeCount(health.meshNodeCount))
-      .catch(() => setRawNodeCount(null));
+      .then((health) => {
+        setRawNodeCount(health.meshNodeCount);
+        setModelUrl(health.modelVersion ? `${MODEL_URL}?v=${encodeURIComponent(health.modelVersion)}` : MODEL_URL);
+      })
+      .catch(() => {
+        setRawNodeCount(null);
+        setModelUrl(MODEL_URL);
+      });
     return () => controller.abort();
   }, []);
 

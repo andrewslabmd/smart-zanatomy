@@ -35,11 +35,29 @@ const catalogQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(1000).default(DEFAULT_CATALOG_LIMIT),
 });
 
-function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+interface ModelMeta {
+  real: string;
+  size: number;
+  version: string;
+}
+
+async function getModelMeta(options: ServerOptions): Promise<ModelMeta | null> {
+  const real = await resolveInside(options.exportedDir, options.modelPath);
+  if (real === null) return null;
+  const info = await stat(real);
+  return {
+    real,
+    size: info.size,
+    version: `${info.size}-${Math.trunc(info.mtimeMs)}`,
+  };
+}
+
+function sendJson(res: http.ServerResponse, status: number, body: unknown, extraHeaders?: Record<string, string>): void {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(payload),
+    ...extraHeaders,
   });
   res.end(payload);
 }
@@ -76,29 +94,33 @@ export async function resolveInside(baseDir: string, target: string): Promise<st
   }
 }
 
-async function modelPresent(options: ServerOptions): Promise<boolean> {
-  const real = await resolveInside(options.exportedDir, options.modelPath);
-  return real !== null;
-}
-
 async function serveModel(req: http.IncomingMessage, res: http.ServerResponse, options: ServerOptions): Promise<void> {
-  const real = await resolveInside(options.exportedDir, options.modelPath);
-  if (real === null) {
+  const meta = await getModelMeta(options);
+  if (meta === null) {
     sendJson(res, 404, { error: "Raw model not found. Expected data/exported/z-anatomy-raw.glb" });
     return;
   }
-  const info = await stat(real);
+  const etag = `W/"${meta.version}"`;
+  if (req.headers["if-none-match"] === etag) {
+    res.writeHead(304, {
+      "Cache-Control": "no-cache",
+      ETag: etag,
+    });
+    res.end();
+    return;
+  }
   res.writeHead(200, {
     "Content-Type": "model/gltf-binary",
-    "Content-Length": info.size,
-    "Cache-Control": "public, max-age=3600",
+    "Content-Length": meta.size,
+    "Cache-Control": "no-cache",
+    ETag: etag,
   });
   if (req.method === "HEAD") {
     res.end();
     return;
   }
   try {
-    await pipeline(createReadStream(real), res);
+    await pipeline(createReadStream(meta.real), res);
   } catch {
     res.destroy();
   }
@@ -112,11 +134,18 @@ async function route(req: http.IncomingMessage, res: http.ServerResponse, option
   switch (url.pathname) {
     case "/api/health": {
       if (method !== "GET") throw new HttpError(405, "Method not allowed");
-      sendJson(res, 200, {
-        ok: true,
-        modelPresent: await modelPresent(options),
-        meshNodeCount: options.catalog.size,
-      });
+      const meta = await getModelMeta(options);
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          modelPresent: meta !== null,
+          meshNodeCount: options.catalog.size,
+          modelVersion: meta?.version ?? null,
+        },
+        { "Cache-Control": "no-store" },
+      );
       return;
     }
     case MODEL_ROUTE: {

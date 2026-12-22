@@ -10,12 +10,17 @@ export type ModelStatus =
 const MB = 1024 * 1024;
 
 /** Streams the raw GLB with GLTFLoader and indexes its nodes (names stay untouched). */
-export function useGlbModel(url: string): ModelStatus {
+export function useGlbModel(url: string | null): ModelStatus {
   const [status, setStatus] = useState<ModelStatus>({ kind: "loading", loadedBytes: 0, totalBytes: 0 });
 
   useEffect(() => {
+    if (!url) {
+      setStatus({ kind: "loading", loadedBytes: 0, totalBytes: 0 });
+      return;
+    }
     let cancelled = false;
     let lastReportedMb = -1;
+    setStatus({ kind: "loading", loadedBytes: 0, totalBytes: 0 });
 
     new GLTFLoader().load(
       url,

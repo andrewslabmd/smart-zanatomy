@@ -20,6 +20,7 @@ export interface HealthResult {
   ok: boolean;
   modelPresent: boolean;
   meshNodeCount: number;
+  modelVersion?: string | null;
 }
 
 export interface ChatTurn {

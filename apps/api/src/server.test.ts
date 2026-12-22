@@ -70,15 +70,20 @@ function postChat(body: unknown, url = base): Promise<Response> {
 }
 
 describe("GET /api/health", () => {
-  it("reports the model and raw mesh node count", async () => {
+  it("reports the model, version and raw mesh node count", async () => {
     const res = await fetch(`${base}/api/health`);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, modelPresent: true, meshNodeCount: 4 });
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const body = (await res.json()) as { ok: boolean; modelPresent: boolean; meshNodeCount: number; modelVersion: string | null };
+    expect(body.ok).toBe(true);
+    expect(body.modelPresent).toBe(true);
+    expect(body.meshNodeCount).toBe(4);
+    expect(body.modelVersion).toMatch(/^\d+-\d+$/);
   });
 
   it("works without a model file (CI)", async () => {
     const res = await fetch(`${emptyBase}/api/health`);
-    expect(await res.json()).toEqual({ ok: true, modelPresent: false, meshNodeCount: 0 });
+    expect(await res.json()).toEqual({ ok: true, modelPresent: false, meshNodeCount: 0, modelVersion: null });
   });
 });
 
@@ -104,10 +109,17 @@ describe("/api/model/z-anatomy-raw.glb", () => {
     const get = await fetch(`${base}/api/model/z-anatomy-raw.glb`);
     expect(get.status).toBe(200);
     expect(get.headers.get("content-type")).toBe("model/gltf-binary");
-    expect(get.headers.get("cache-control")).toBe("public, max-age=3600");
+    expect(get.headers.get("cache-control")).toBe("no-cache");
+    const etag = get.headers.get("etag");
+    expect(etag).toMatch(/^W\/"\d+-\d+"$/);
     const bytes = new Uint8Array(await get.arrayBuffer());
     expect(Number(get.headers.get("content-length"))).toBe(bytes.length);
     expect(String.fromCharCode(...bytes.slice(0, 4))).toBe("glTF");
+
+    const notModified = await fetch(`${base}/api/model/z-anatomy-raw.glb`, {
+      headers: { "If-None-Match": etag ?? "" },
+    });
+    expect(notModified.status).toBe(304);
 
     const head = await fetch(`${base}/api/model/z-anatomy-raw.glb`, { method: "HEAD" });
     expect(head.status).toBe(200);
