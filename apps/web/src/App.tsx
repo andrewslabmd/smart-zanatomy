@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchHealth, MODEL_URL, postChat } from "./api";
 import { Composer, type ChatMessage } from "./Composer";
-import { Inspector } from "./Inspector";
 import {
   applyCommand,
   applyCommands,
@@ -56,7 +55,6 @@ export default function App() {
   }, []);
 
   const selected = sceneState.selectedNames;
-  const selectedEntry = registry && selected[0] !== undefined ? (registry.entries.get(selected[0]) ?? null) : null;
   const selectedList = [...selected];
 
   const send = useCallback(
@@ -116,16 +114,6 @@ export default function App() {
           Could not load the raw model: {model.message}
         </div>
       )}
-
-      <Inspector
-        entry={selectedEntry}
-        extraCount={Math.max(0, selected.length - 1)}
-        onFocus={() => run({ type: "focus", names: selectedList })}
-        onIsolate={() => run({ type: "isolate", names: selectedList })}
-        onFade={() => run({ type: "fade_others", names: selectedList })}
-        onHide={() => run({ type: "hide", names: selectedList })}
-        onClose={() => pick(null)}
-      />
 
       <Composer
         messages={messages}
