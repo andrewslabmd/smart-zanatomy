@@ -8,6 +8,19 @@ from collections import Counter, defaultdict
 import bpy
 
 
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+DATA_DIR = os.path.realpath(os.path.join(REPO_ROOT, "data"))
+TA2_PATH = os.path.join(DATA_DIR, "raw", "TA2.csv")
+
+
+def resolve_inside_data(user_path):
+    """Resolve a CLI path and reject anything that does not stay inside <repo_root>/data/."""
+    resolved = os.path.realpath(os.path.abspath(user_path))
+    if os.path.commonpath([DATA_DIR, resolved]) != DATA_DIR or resolved == DATA_DIR:
+        raise SystemExit(f"Refusing output path outside {DATA_DIR}: {user_path}")
+    return resolved
+
+
 def parse_args():
     argv = sys.argv
     if "--" not in argv:
@@ -15,7 +28,7 @@ def parse_args():
     user_args = argv[argv.index("--") + 1 :]
     if len(user_args) < 2:
         raise SystemExit("Expected <out.glb> and <inventory.json> arguments after '--'")
-    return os.path.abspath(user_args[0]), os.path.abspath(user_args[1])
+    return resolve_inside_data(user_args[0]), resolve_inside_data(user_args[1])
 
 
 def normalize_name(name):
@@ -244,7 +257,7 @@ def build_inventory(blend_path, ta2_path):
 def main():
     out_glb, out_inv = parse_args()
     blend_path = bpy.data.filepath
-    ta2_path = os.path.abspath(os.path.join(os.path.dirname(out_inv), "..", "raw", "TA2.csv"))
+    ta2_path = TA2_PATH
 
     os.makedirs(os.path.dirname(out_glb), exist_ok=True)
     os.makedirs(os.path.dirname(out_inv), exist_ok=True)

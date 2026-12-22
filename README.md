@@ -26,6 +26,20 @@ unzip -o data/raw/Z-Anatomy.zip -d data/raw/extracted
 
 `scripts/export-raw-glb.py` makes zero modifications to object names, IDs, transforms, materials, or collection hierarchy.
 
+## Step 2: Run the viewer and assistant
+
+Requires the exported `data/exported/z-anatomy-raw.glb` from Step 1 and the local [`claude`](https://docs.claude.com/en/docs/claude-code) CLI (your existing Claude Code subscription; no API key is used).
+
+```bash
+npm install && npm run dev   # API on http://localhost:8787, web on http://localhost:5173
+npm run typecheck            # TypeScript check of both workspaces
+npm test                     # Vitest unit tests (api + web)
+npm run build                # production build of both workspaces
+```
+
+- `apps/api` parses only the GLB JSON header into a raw-name catalog, streams the GLB, and runs the assistant through `claude -p` (prompt over stdin, strict JSON commands validated with `zod`).
+- `apps/web` is the React + three.js viewer: search pill, assistant composer, and a raw structure inspector. All names shown are the untouched Z-Anatomy node names.
+
 ## License
 
 Code in this repository is licensed under the MIT License (`LICENSE`). Z-Anatomy data downloaded by the scripts remains under CC-BY-SA 4.0.

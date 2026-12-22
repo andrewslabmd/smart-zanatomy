@@ -1,0 +1,164 @@
+import { describe, expect, it } from "vitest";
+import {
+  applyCommand,
+  applyCommands,
+  boundsCenter,
+  boundsRadius,
+  computeCameraGoal,
+  createVisibilityResolver,
+  describeCommand,
+  easeInOutCubic,
+  fitDistance,
+  initialSceneState,
+  presetDirection,
+  selectNames,
+  toApiSceneState,
+  unionBounds,
+  type Bounds,
+} from "./sceneState";
+
+describe("applyCommand", () => {
+  it("focus selects, un-hides and requests a framing move", () => {
+    const hidden = applyCommand(initialSceneState, { type: "hide", names: ["Femur.l"] });
+    const state = applyCommand(hidden, { type: "focus", names: ["Femur.l"] });
+    expect(state.selectedNames).toEqual(["Femur.l"]);
+    expect(state.hiddenNames).toEqual([]);
+    expect(state.camera).toMatchObject({ id: 1, target: { kind: "frame", names: ["Femur.l"] }, immediate: false });
+  });
+
+  it("isolate hides everything else and frames the kept names", () => {
+    const state = applyCommand(initialSceneState, { type: "isolate", names: ["Skull.s", "Mandible.s"] });
+    const visibility = createVisibilityResolver(state);
+    expect(visibility("Skull.s")).toBe("visible");
+    expect(visibility("Heart.t")).toBe("hidden");
+    expect(state.camera?.target).toEqual({ kind: "frame", names: ["Skull.s", "Mandible.s"] });
+  });
+
+  it("fade_others keeps names opaque and fades the rest without moving the camera", () => {
+    const state = applyCommand(initialSceneState, { type: "fade_others", names: ["Femur.l"] });
+    const visibility = createVisibilityResolver(state);
+    expect(visibility("Femur.l")).toBe("visible");
+    expect(visibility("Heart.t")).toBe("faded");
+    expect(state.camera).toBeNull();
+  });
+
+  it("hide wins over isolation and drops the name from the selection", () => {
+    let state = selectNames(initialSceneState, ["Femur.l"]);
+    state = applyCommand(state, { type: "isolate", names: ["Femur.l", "Femur.r"] });
+    state = applyCommand(state, { type: "hide", names: ["Femur.l"] });
+    const visibility = createVisibilityResolver(state);
+    expect(visibility("Femur.l")).toBe("hidden");
+    expect(visibility("Femur.r")).toBe("visible");
+    expect(state.selectedNames).toEqual([]);
+  });
+
+  it("show brings a hidden name back, even inside an isolation", () => {
+    let state = applyCommand(initialSceneState, { type: "isolate", names: ["Femur.l"] });
+    state = applyCommand(state, { type: "show", names: ["Heart.t"] });
+    const visibility = createVisibilityResolver(state);
+    expect(visibility("Heart.t")).toBe("visible");
+    expect(visibility("Liver.t")).toBe("hidden");
+  });
+
+  it("show_all clears hidden, isolated and faded state but keeps the selection", () => {
+    let state = selectNames(initialSceneState, ["Femur.l"]);
+    state = applyCommands(state, [
+      { type: "hide", names: ["Heart.t"] },
+      { type: "fade_others", names: ["Femur.l"] },
+      { type: "show_all" },
+    ]);
+    const visibility = createVisibilityResolver(state);
+    expect(visibility("Heart.t")).toBe("visible");
+    expect(visibility("Liver.t")).toBe("visible");
+    expect(state.selectedNames).toEqual(["Femur.l"]);
+  });
+
+  it("reset_camera clears selection and view preset", () => {
+    let state = applyCommands(initialSceneState, [
+      { type: "focus", names: ["Femur.l"] },
+      { type: "set_view", preset: "left" },
+    ]);
+    expect(state.viewPreset).toBe("left");
+    state = applyCommand(state, { type: "reset_camera" });
+    expect(state.selectedNames).toEqual([]);
+    expect(state.viewPreset).toBeNull();
+    expect(state.camera?.target).toEqual({ kind: "reset" });
+  });
+
+  it("increments the camera request id for every camera move", () => {
+    const state = applyCommands(initialSceneState, [
+      { type: "set_view", preset: "posterior" },
+      { type: "set_view", preset: "superior" },
+    ]);
+    expect(state.camera?.id).toBe(2);
+    expect(state.camera?.target).toEqual({ kind: "preset", preset: "superior" });
+  });
+});
+
+describe("api scene state and labels", () => {
+  it("maps state to the chat request shape", () => {
+    const state = applyCommands(initialSceneState, [
+      { type: "isolate", names: ["Skull.s"] },
+      { type: "hide", names: ["Mandible.s"] },
+      { type: "set_view", preset: "anterior" },
+    ]);
+    expect(toApiSceneState(state)).toEqual({
+      selectedNames: [],
+      isolatedNames: ["Skull.s"],
+      hiddenNames: ["Mandible.s"],
+      faded: false,
+      viewPreset: "anterior",
+    });
+    expect(toApiSceneState(applyCommand(initialSceneState, { type: "fade_others", names: ["a"] })).faded).toBe(true);
+  });
+
+  it("describes commands for pills", () => {
+    expect(describeCommand({ type: "isolate", names: ["Femur.l", "Femur.r", "Patella.l"] })).toBe("Isolate · Femur.l +2");
+    expect(describeCommand({ type: "hide", names: ["Heart.t"] })).toBe("Hide · Heart.t");
+    expect(describeCommand({ type: "set_view", preset: "left" })).toBe("View · left");
+    expect(describeCommand({ type: "show_all" })).toBe("Show all");
+  });
+});
+
+describe("camera helpers", () => {
+  const box: Bounds = { min: [-1, 0, -0.5], max: [1, 2, 0.5] };
+
+  it("computes union bounds, center and radius", () => {
+    const union = unionBounds([box, { min: [0, -1, 0], max: [3, 1, 1] }]);
+    expect(union).toEqual({ min: [-1, -1, -0.5], max: [3, 2, 1] });
+    expect(unionBounds([])).toBeNull();
+    expect(boundsCenter(box)).toEqual([0, 1, 0]);
+    expect(boundsRadius(box)).toBeCloseTo(Math.hypot(2, 2, 1) / 2);
+  });
+
+  it("returns unit preset directions facing each side", () => {
+    for (const preset of ["anterior", "posterior", "left", "right", "superior", "inferior"] as const) {
+      const [x, y, z] = presetDirection(preset);
+      expect(Math.hypot(x, y, z)).toBeCloseTo(1);
+    }
+    expect(presetDirection("anterior")).toEqual([0, 0, 1]);
+    expect(presetDirection("posterior")).toEqual([0, 0, -1]);
+    expect(presetDirection("superior")[1]).toBeGreaterThan(0.99);
+    expect(presetDirection("inferior")[1]).toBeLessThan(-0.99);
+  });
+
+  it("fits bigger structures farther away and narrow viewports farther still", () => {
+    expect(fitDistance(2, 35, 1.5)).toBeGreaterThan(fitDistance(1, 35, 1.5));
+    expect(fitDistance(1, 35, 0.5)).toBeGreaterThan(fitDistance(1, 35, 1.5));
+  });
+
+  it("places the camera on the requested side, looking at the box center", () => {
+    const goal = computeCameraGoal(box, presetDirection("left"), 35, 1.6);
+    expect(goal.target).toEqual([0, 1, 0]);
+    expect(goal.position[0]).toBeGreaterThan(1);
+    expect(goal.position[1]).toBeCloseTo(1);
+    expect(goal.position[2]).toBeCloseTo(0);
+  });
+
+  it("eases between 0 and 1", () => {
+    expect(easeInOutCubic(0)).toBe(0);
+    expect(easeInOutCubic(1)).toBe(1);
+    expect(easeInOutCubic(0.5)).toBeCloseTo(0.5);
+    expect(easeInOutCubic(2)).toBe(1);
+  });
+});
