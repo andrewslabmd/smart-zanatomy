@@ -5,17 +5,6 @@ export type { ChatResponse };
 
 export const MODEL_URL = "/api/model/z-anatomy-raw.glb";
 
-export interface CatalogItem {
-  name: string;
-  meshIndex: number;
-  parentName: string | null;
-}
-
-export interface CatalogResult {
-  total: number;
-  items: CatalogItem[];
-}
-
 export interface HealthResult {
   ok: boolean;
   modelPresent: boolean;
@@ -44,17 +33,6 @@ export async function fetchHealth(signal?: AbortSignal): Promise<HealthResult> {
   const res = await fetch("/api/health", { signal });
   if (!res.ok) throw new Error(`Health check failed (${res.status})`);
   return (await res.json()) as HealthResult;
-}
-
-export async function fetchCatalog(query: string, limit: number, signal?: AbortSignal): Promise<CatalogResult> {
-  const safeLimit = Math.max(1, Math.min(500, Math.trunc(limit) || 200));
-  const url = new URL("/api/scene/catalog", window.location.origin);
-  url.searchParams.set("limit", String(safeLimit));
-  const trimmed = query.trim();
-  if (trimmed) url.searchParams.set("q", trimmed);
-  const res = await fetch(url.pathname + url.search, { signal });
-  if (!res.ok) throw new Error(`Catalog request failed (${res.status})`);
-  return (await res.json()) as CatalogResult;
 }
 
 function isChatResponse(value: unknown): value is ChatResponse {

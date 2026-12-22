@@ -1,9 +1,7 @@
-import { Contrast, Layers, Moon, RotateCcw, Sparkles, Sun } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchHealth, MODEL_URL, postChat } from "./api";
 import { Composer, type ChatMessage } from "./Composer";
 import { Inspector } from "./Inspector";
-import { SearchPill } from "./SearchPill";
 import {
   applyCommand,
   applyCommands,
@@ -22,13 +20,10 @@ const EXPECTED_MODEL_MB = 115;
 const HISTORY_TURNS = 10;
 
 export default function App() {
-  const [isDark, setIsDark] = useState(true);
-  const [aoEnabled, setAoEnabled] = useState(true);
   const [sceneState, setSceneState] = useState<SceneState>(initialSceneState);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [pending, setPending] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [rawNodeCount, setRawNodeCount] = useState<number | null>(null);
   const [modelUrl, setModelUrl] = useState<string | null>(null);
   const nextMessageId = useRef(1);
 
@@ -39,11 +34,9 @@ export default function App() {
     const controller = new AbortController();
     fetchHealth(controller.signal)
       .then((health) => {
-        setRawNodeCount(health.meshNodeCount);
         setModelUrl(health.modelVersion ? `${MODEL_URL}?v=${encodeURIComponent(health.modelVersion)}` : MODEL_URL);
       })
       .catch(() => {
-        setRawNodeCount(null);
         setModelUrl(MODEL_URL);
       });
     return () => controller.abort();
@@ -61,11 +54,6 @@ export default function App() {
   const pick = useCallback((name: string | null) => {
     setSceneState((state) => selectNames(state, name === null ? [] : [name]));
   }, []);
-
-  const pickFromSearch = useCallback(
-    (name: string, isolate: boolean) => run({ type: isolate ? "isolate" : "focus", names: [name] }),
-    [run],
-  );
 
   const selected = sceneState.selectedNames;
   const selectedEntry = registry && selected[0] !== undefined ? (registry.entries.get(selected[0]) ?? null) : null;
@@ -106,43 +94,17 @@ export default function App() {
   );
 
   return (
-    <div className={`app ${isDark ? "theme-dark" : "theme-light"}`}>
+    <div className="app theme-dark">
       <div className="viewport">
-        <Viewer registry={registry} state={sceneState} isDark={isDark} aoEnabled={aoEnabled} onPick={pick} />
+        <Viewer registry={registry} state={sceneState} isDark aoEnabled onPick={pick} />
       </div>
 
-      <div className="corner corner-left">
-        <button type="button" className="glass icon-circle" aria-label="Reset View" title="Reset View" onClick={() => run({ type: "reset_camera" })}>
-          <RotateCcw size={18} aria-hidden="true" />
-        </button>
-        <button type="button" className="glass icon-circle" aria-label="Show All" title="Show All" onClick={() => run({ type: "show_all" })}>
-          <Layers size={18} aria-hidden="true" />
-        </button>
-      </div>
-
-      <SearchPill rawNodeCount={rawNodeCount} onPick={pickFromSearch} />
-
-      <div className="corner corner-right">
-        <button
-          type="button"
-          className={`glass icon-circle${aoEnabled ? " is-active" : ""}`}
-          aria-label="Ambient occlusion"
-          aria-pressed={aoEnabled}
-          title={aoEnabled ? "Ambient occlusion: on" : "Ambient occlusion: off"}
-          onClick={() => setAoEnabled((value) => !value)}
-        >
-          {aoEnabled ? <Sparkles size={18} aria-hidden="true" /> : <Contrast size={18} aria-hidden="true" />}
-        </button>
-        <button
-          type="button"
-          className="glass icon-circle"
-          aria-label="Toggle theme"
-          title={isDark ? "Switch to light" : "Switch to dark"}
-          onClick={() => setIsDark((value) => !value)}
-        >
-          {isDark ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
-        </button>
-      </div>
+      {selected.length > 0 && (
+        <div className="glass selection-pill" role="status" aria-live="polite" title={selected.join(", ")}>
+          <span className="selection-pill-name selectable">{selected[0]}</span>
+          {selected.length > 1 && <span className="selection-pill-extra">+{selected.length - 1}</span>}
+        </div>
+      )}
 
       {model.kind === "loading" && (
         <div className="glass-strong status-pill" role="status">
