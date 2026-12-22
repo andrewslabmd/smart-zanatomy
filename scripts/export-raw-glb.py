@@ -305,6 +305,169 @@ def select_body_system_objects():
     return selected, by_collection
 
 
+BONE_IVORY_RGBA = (0.83, 0.76, 0.63, 1.0)
+MUSCLE_CRIMSON_RGBA = (0.54, 0.13, 0.12, 1.0)
+SUTURE_IVORY_RGBA = (0.60, 0.55, 0.46, 1.0)
+DENTINE_IVORY_RGBA = (0.84, 0.80, 0.68, 1.0)
+DEFAULT_TISSUE_RGBA = (0.76, 0.70, 0.64, 1.0)
+GLOSSY_NAME_PARTS = ("cornea", "lens", "teeth", "enamel", "vitreous")
+
+
+def _trace_node_color(sock, depth=0):
+    if depth > 12:
+        return None
+    if not sock.is_linked:
+        val = sock.default_value
+        if hasattr(val, "__len__") and len(val) >= 3:
+            return (float(val[0]), float(val[1]), float(val[2]), float(val[3]) if len(val) >= 4 else 1.0)
+        return None
+    node = sock.links[0].from_node
+    if node.type == "RGB":
+        val = node.outputs[0].default_value
+        return (float(val[0]), float(val[1]), float(val[2]), float(val[3]))
+    if node.type == "VALTORGB":
+        elems = node.color_ramp.elements
+        mid = elems[len(elems) // 2].color
+        return (float(mid[0]), float(mid[1]), float(mid[2]), float(mid[3]))
+    if node.type in ("MIX_RGB", "MIX"):
+        for inp_name in ("A", "B", "Color1", "Color2"):
+            if inp_name in node.inputs:
+                color = _trace_node_color(node.inputs[inp_name], depth + 1)
+                if color is not None:
+                    return color
+    if node.type in ("GAMMA", "HUE_SAT", "BRIGHTCONTRAST") and "Color" in node.inputs:
+        return _trace_node_color(node.inputs["Color"], depth + 1)
+    if node.type == "REROUTE" and len(node.inputs) > 0:
+        return _trace_node_color(node.inputs[0], depth + 1)
+    if node.type == "GROUP" and node.node_tree:
+        for inp in node.inputs:
+            if inp.type == "RGBA":
+                color = _trace_node_color(inp, depth + 1)
+                if color is not None:
+                    return color
+        for gnode in node.node_tree.nodes:
+            if gnode.type == "BSDF_PRINCIPLED":
+                color = _trace_node_color(gnode.inputs["Base Color"], depth + 1)
+                if color is not None:
+                    return color
+            if gnode.type == "RGB":
+                val = gnode.outputs[0].default_value
+                return (float(val[0]), float(val[1]), float(val[2]), float(val[3]))
+    return None
+
+
+def _group_names(mat):
+    if not mat.use_nodes or not mat.node_tree:
+        return set()
+    return {
+        node.node_tree.name
+        for node in mat.node_tree.nodes
+        if node.type == "GROUP" and node.node_tree is not None
+    }
+
+
+def _extract_pbr_params(mat):
+    name_l = mat.name.lower()
+    groups = _group_names(mat)
+    if "Bone-Default" in groups:
+        return BONE_IVORY_RGBA, 0.58, 1.0
+    if "Muscle-Default" in groups:
+        return MUSCLE_CRIMSON_RGBA, 0.48, 1.0
+    if "Suture" in groups:
+        return SUTURE_IVORY_RGBA, 0.68, 1.0
+
+    color = None
+    roughness = 0.55
+    alpha = 1.0
+    has_transparent = False
+    mix_alpha = None
+
+    if mat.use_nodes and mat.node_tree:
+        for node in mat.node_tree.nodes:
+            if node.type == "BSDF_TRANSPARENT":
+                has_transparent = True
+            elif node.type == "BSDF_PRINCIPLED":
+                color = _trace_node_color(node.inputs["Base Color"]) or color
+                if not node.inputs["Roughness"].is_linked:
+                    roughness = float(node.inputs["Roughness"].default_value)
+                if not node.inputs["Alpha"].is_linked:
+                    alpha = float(node.inputs["Alpha"].default_value)
+            elif node.type == "MIX_SHADER" and not node.inputs[0].is_linked:
+                slot1 = node.inputs[1].links[0].from_node.type if node.inputs[1].is_linked else None
+                slot2 = node.inputs[2].links[0].from_node.type if node.inputs[2].is_linked else None
+                fac = float(node.inputs[0].default_value)
+                if slot1 == "BSDF_PRINCIPLED" and slot2 == "BSDF_TRANSPARENT":
+                    mix_alpha = 1.0 - fac
+                elif slot1 == "BSDF_TRANSPARENT" and slot2 == "BSDF_PRINCIPLED":
+                    mix_alpha = fac
+
+        if color is None:
+            for node in mat.node_tree.nodes:
+                if node.type == "GROUP":
+                    color = _trace_node_color(node.inputs[0]) if len(node.inputs) > 0 and node.inputs[0].type == "RGBA" else None
+                    if color is None and node.node_tree:
+                        for gnode in node.node_tree.nodes:
+                            if gnode.type == "BSDF_PRINCIPLED":
+                                color = _trace_node_color(gnode.inputs["Base Color"])
+                                if color is not None:
+                                    break
+                if color is not None:
+                    break
+
+    if color is None:
+        color = DENTINE_IVORY_RGBA if "dentine" in name_l else DEFAULT_TISSUE_RGBA
+
+    if has_transparent and mix_alpha is not None:
+        alpha = mix_alpha
+    elif alpha >= 0.99 and color[3] < 0.99:
+        alpha = color[3]
+
+    if alpha < 0.99:
+        alpha = max(0.12, min(0.85, alpha))
+    else:
+        alpha = 1.0
+
+    is_glossy = any(part in name_l for part in GLOSSY_NAME_PARTS)
+    if is_glossy:
+        roughness = max(0.08, min(0.75, roughness))
+    else:
+        roughness = max(0.32 if roughness < 0.25 else roughness, 0.08)
+        roughness = min(0.75, roughness)
+
+    return (color[0], color[1], color[2], alpha), roughness, alpha
+
+
+def bake_pbr_materials(selected):
+    """Replace Blender-only shader groups with clean glTF-ready Principled BSDF in memory."""
+    mats = {}
+    for obj in selected:
+        for slot in obj.material_slots:
+            if slot.material is not None and slot.material.name not in mats:
+                mats[slot.material.name] = slot.material
+
+    translucent_count = 0
+    for mat in mats.values():
+        rgba, roughness, alpha = _extract_pbr_params(mat)
+        mat.use_nodes = True
+        tree = mat.node_tree
+        tree.nodes.clear()
+        out = tree.nodes.new(type="ShaderNodeOutputMaterial")
+        bsdf = tree.nodes.new(type="ShaderNodeBsdfPrincipled")
+        bsdf.inputs["Base Color"].default_value = (rgba[0], rgba[1], rgba[2], 1.0)
+        bsdf.inputs["Metallic"].default_value = 0.0
+        bsdf.inputs["Roughness"].default_value = roughness
+        bsdf.inputs["Alpha"].default_value = alpha
+        tree.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+        if hasattr(mat, "blend_method"):
+            mat.blend_method = "BLEND" if alpha < 0.99 else "OPAQUE"
+        if alpha < 0.99:
+            translucent_count += 1
+
+    print(f"[raw-export] Baked {len(mats)} PBR materials ({translucent_count} translucent) in memory")
+    return len(mats), translucent_count
+
+
 def main():
     out_glb, out_inv = parse_args()
     blend_path = bpy.data.filepath
@@ -317,12 +480,15 @@ def main():
     inventory = build_inventory(blend_path, ta2_path)
 
     selected, by_collection = select_body_system_objects()
+    baked_total, baked_translucent = bake_pbr_materials(selected)
     inventory["export_filter"] = {
         "mode": "body_systems_only",
         "collections": list(BODY_SYSTEM_COLLECTIONS),
         "excluded_suffixes": list(EXCLUDED_HELPER_SUFFIXES),
         "exported_body_systems_count": len(selected),
         "exported_by_collection": by_collection,
+        "pbr_materials_baked": baked_total,
+        "pbr_materials_translucent": baked_translucent,
     }
     print(f"[raw-export] Selected {len(selected)} body-system objects across {len(BODY_SYSTEM_COLLECTIONS)} collections")
 

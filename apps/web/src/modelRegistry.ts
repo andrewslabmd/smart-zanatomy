@@ -124,8 +124,18 @@ export function buildRegistry(scene: THREE.Object3D): ModelRegistry {
       entry.meshes.push(mesh);
       entry.vertexCount += counts.vertices;
       entry.triangleCount += counts.triangles;
-      mesh.castShadow = true;
-      mesh.receiveShadow = false;
+      const mat = Array.isArray(mesh.material) ? null : mesh.material;
+      const isTranslucent = Boolean(mat && (mat.transparent || mat.opacity < 0.99));
+      if (isTranslucent && mat) {
+        mat.depthWrite = false;
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        mesh.renderOrder = 1;
+      } else {
+        mesh.castShadow = true;
+        mesh.receiveShadow = false;
+        mesh.renderOrder = 0;
+      }
       meshToEntry.set(mesh, entry);
     }
   });
@@ -176,12 +186,16 @@ export class AppearanceController {
     }
   }
 
+  private isTranslucentMaterial(material: THREE.Material | undefined): boolean {
+    return Boolean(material && (material.transparent || material.opacity < 0.99));
+  }
+
   dispose(): void {
     this.releaseAllHighlights();
     for (const [mesh, original] of this.originals) {
       mesh.material = original;
       mesh.layers.enable(0);
-      mesh.castShadow = true;
+      mesh.castShadow = !this.isTranslucentMaterial(original);
     }
     for (const material of this.fadedByOriginal.values()) material.dispose();
     this.fadedByOriginal.clear();
@@ -197,10 +211,11 @@ export class AppearanceController {
     }
     mesh.layers.enable(0);
     if (!original) return;
+    const isTranslucent = this.isTranslucentMaterial(original);
 
     if (highlighted) {
       mesh.material = this.highlightFor(mesh, original);
-      mesh.castShadow = true;
+      mesh.castShadow = !isTranslucent;
     } else if (visibility === "faded") {
       this.releaseHighlight(mesh);
       mesh.material = this.fadedFor(original);
@@ -208,7 +223,7 @@ export class AppearanceController {
     } else {
       this.releaseHighlight(mesh);
       mesh.material = original;
-      mesh.castShadow = true;
+      mesh.castShadow = !isTranslucent;
     }
   }
 

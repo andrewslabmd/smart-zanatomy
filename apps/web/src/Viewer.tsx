@@ -68,7 +68,7 @@ export function Viewer({ registry, state, isDark, aoEnabled, onPick }: ViewerPro
       {aoEnabled && (
         <ErrorBoundary>
           <EffectComposer multisampling={0}>
-            <N8AO halfRes color={isDark ? "#111111" : "#6b6b6b"} aoRadius={0.2} distanceFalloff={1} intensity={2} />
+            <N8AO halfRes color={isDark ? "#111111" : "#6b6b6b"} aoRadius={0.14} distanceFalloff={1.2} intensity={1.5} />
             <ToneMapping mode={ToneMappingMode.AGX} />
             <SMAA />
           </EffectComposer>
@@ -88,7 +88,7 @@ function StudioEnvironment() {
     const room = new RoomEnvironment();
     const target = pmrem.fromScene(room, 0.04);
     scene.environment = target.texture;
-    scene.environmentIntensity = 0.4;
+    scene.environmentIntensity = 0.55;
     return () => {
       scene.environment = null;
       target.dispose();
