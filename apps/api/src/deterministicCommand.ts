@@ -79,6 +79,27 @@ export function groundedNames(analysis: QueryAnalysis, catalog: Catalog): Set<st
 }
 
 /**
+ * A model that picks only some of the structures a single-entity request designates (two lobes for "the left
+ * lung") is completed from the catalog: when every name of a command is one of the names the lone phrase
+ * resolves to, the command selects all of them. Commands with any other name are left to the model.
+ */
+export function completeUnderSelection(
+  commands: readonly SceneCommand[],
+  analysis: QueryAnalysis,
+  catalog: Catalog,
+): SceneCommand[] {
+  const [phrase] = analysis.phrases;
+  if (analysis.phrases.length !== 1 || phrase === undefined) return [...commands];
+  const designated = catalog.resolvePhrase(phrase, MAX_NAMES_PER_PHRASE).map((item) => item.name);
+  if (designated.length === 0) return [...commands];
+  const allowed = new Set(designated);
+  return commands.map((command) => {
+    if (!hasNames(command) || command.names.length === 0 || command.names.length >= designated.length) return command;
+    return command.names.every((name) => allowed.has(name)) ? { ...command, names: [...designated] } : command;
+  });
+}
+
+/**
  * Drops the names a model command selected beyond what the request designates (siblings, branches,
  * neighbours of the entity asked for). Commands are left alone when none of their names is grounded, so a
  * model that understood the request differently from the deterministic reading is never emptied out.

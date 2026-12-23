@@ -827,3 +827,43 @@ describe("clinical abbreviations and eponyms", () => {
     expect(names).toContain("Inferior vena cava (abdominal part)");
   });
 });
+
+describe("model answers that select only part of what the request designates", () => {
+  const lungNames = [
+    "Superior lobe of left lung",
+    "Inferior lobe of left lung",
+    "Superior vein of left lung",
+    "Inferior vein of left lung",
+    "Left main bronchus",
+    "Superior lobe of right lung",
+    "Femur.l",
+  ];
+  const lungCatalog = new Catalog(lungNames.map((name, meshIndex): CatalogItem => ({ name, meshIndex, parentName: null })));
+  const answer = (type: string, names: string[]): ClaudeRunner => () => Promise.resolve(JSON.stringify({ reply: "ok", commands: [{ type, names }] }));
+  const leftLung = ["Superior lobe of left lung", "Inferior lobe of left lung", "Superior vein of left lung", "Inferior vein of left lung"];
+
+  it("completes the selection from the catalog when the model names only some of the designated structures", async () => {
+    const outcome = await handleChat({ message: "show the left lung" }, lungCatalog, answer("fade_others", leftLung.slice(0, 2)));
+    expect(outcome.body.commands).toEqual([{ type: "fade_others", names: expect.arrayContaining(leftLung) }]);
+    expect(outcome.body.matchedRawNames).toHaveLength(4);
+    for (const name of outcome.body.matchedRawNames) expect(lungCatalog.names.has(name)).toBe(true);
+  });
+
+  it("leaves a command alone when it holds a name outside the designated set", async () => {
+    const names = ["Superior lobe of left lung", "Left main bronchus"];
+    const outcome = await handleChat({ message: "show the left lung" }, lungCatalog, answer("fade_others", names));
+    expect(outcome.body.commands).toEqual([{ type: "fade_others", names }]);
+  });
+
+  it("leaves the model alone for a request with several entities", async () => {
+    const names = ["Superior lobe of left lung"];
+    const outcome = await handleChat({ message: "show the left lung and the femur" }, lungCatalog, answer("focus", names));
+    expect(outcome.body.commands).toEqual([{ type: "focus", names }]);
+  });
+
+  it("keeps commands without names untouched", async () => {
+    const runner: ClaudeRunner = () => Promise.resolve(JSON.stringify({ reply: "ok", commands: [{ type: "show_all" }] }));
+    const outcome = await handleChat({ message: "show the left lung" }, lungCatalog, runner);
+    expect(outcome.body.commands.some((command) => command.type === "show_all")).toBe(true);
+  });
+});

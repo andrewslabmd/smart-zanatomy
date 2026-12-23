@@ -12,7 +12,7 @@ import {
   type ChatResponse,
   type SceneCommand,
 } from "./commands.js";
-import { groundedNames, planDeterministicCommand, restrictToGrounded } from "./deterministicCommand.js";
+import { completeUnderSelection, groundedNames, planDeterministicCommand, restrictToGrounded } from "./deterministicCommand.js";
 import type { Catalog, CatalogItem } from "./glbCatalog.js";
 import { analyseQuery, isNonEntityWord, normalizeText } from "./queryAnalysis.js";
 
@@ -282,13 +282,14 @@ export async function handleChat(request: ChatRequest, catalog: Catalog, runner:
   }
   // When every entity of the request resolves in the catalog, the model may not select more than that.
   const grounded = groundedNames(analysis, catalog);
-  const commands = grounded === null ? resolved.commands : restrictToGrounded(resolved.commands, grounded);
+  const commands =
+    grounded === null ? completeUnderSelection(resolved.commands, analysis, catalog) : restrictToGrounded(resolved.commands, grounded);
   return {
     status: 200,
     body: {
       reply: output.reply,
       commands,
-      matchedRawNames: grounded === null ? resolved.matchedNames : namesOf(commands),
+      matchedRawNames: namesOf(commands),
       unmatchedNames: resolved.unmatchedNames,
     },
   };
