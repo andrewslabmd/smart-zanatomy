@@ -10,3 +10,6 @@ dist/
 *.sqlite-wal
 *.sqlite-shm
 .DS_Store
+runs/omega-memory.json
+runs/omega-memory.json.key
+runs/screenshots/

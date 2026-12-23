@@ -1,0 +1,483 @@
+{
+  "stepName": "round-30",
+  "tag": null,
+  "sha": "fbad6cd918964565da9cabeb0ecb77958e13b1d1",
+  "promoted": false,
+  "summary": "rolled back: no improvement on the ruler or the failed edge cases",
+  "ruler": {
+    "total": 25,
+    "passed": 13,
+    "passRate": 0.52,
+    "avgF1": 0.6,
+    "unmatchedCount": 0,
+    "buckets": [
+      {
+        "bucket": "exact",
+        "total": 4,
+        "passed": 4,
+        "avgF1": 1
+      },
+      {
+        "bucket": "groups",
+        "total": 6,
+        "passed": 1,
+        "avgF1": 0.38888888888888884
+      },
+      {
+        "bucket": "synonyms",
+        "total": 5,
+        "passed": 0,
+        "avgF1": 0
+      },
+      {
+        "bucket": "multilingual",
+        "total": 4,
+        "passed": 3,
+        "avgF1": 0.75
+      },
+      {
+        "bucket": "typos",
+        "total": 3,
+        "passed": 3,
+        "avgF1": 1
+      },
+      {
+        "bucket": "laterality_and_compound",
+        "total": 3,
+        "passed": 2,
+        "avgF1": 0.8888888888888888
+      }
+    ]
+  },
+  "rulerResults": [
+    {
+      "id": "exact-1",
+      "bucket": "exact",
+      "query": "isolate the left biceps brachii",
+      "passed": true,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "matchedCount": 2,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Long head of biceps brachii.l",
+        "Short head of biceps brachii.l"
+      ],
+      "unmatchedNames": [],
+      "reason": "ok"
+    },
+    {
+      "id": "exact-2",
+      "bucket": "exact",
+      "query": "show the right femur",
+      "passed": true,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "matchedCount": 1,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Femur.r"
+      ],
+      "unmatchedNames": [],
+      "reason": "ok"
+    },
+    {
+      "id": "exact-3",
+      "bucket": "exact",
+      "query": "focus the left clavicle",
+      "passed": true,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "matchedCount": 1,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Clavicle.l"
+      ],
+      "unmatchedNames": [],
+      "reason": "ok"
+    },
+    {
+      "id": "exact-4",
+      "bucket": "exact",
+      "query": "show the sternum",
+      "passed": true,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "matchedCount": 2,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Manubrium of sternum",
+        "Body of sternum"
+      ],
+      "unmatchedNames": [],
+      "reason": "ok"
+    },
+    {
+      "id": "groups-1",
+      "bucket": "groups",
+      "query": "show the heart",
+      "passed": false,
+      "precision": 1,
+      "recall": 0.5,
+      "f1": 0.6666666666666666,
+      "matchedCount": 1,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Circumflex artery of heart"
+      ],
+      "unmatchedNames": [],
+      "reason": "only 1 relevant name(s), need 2"
+    },
+    {
+      "id": "groups-2",
+      "bucket": "groups",
+      "query": "isolate the brain",
+      "passed": false,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "matchedCount": 0,
+      "unmatchedCount": 0,
+      "returnedNames": [],
+      "unmatchedNames": [],
+      "reason": "no valid isolate/focus command with names (emitted: none)"
+    },
+    {
+      "id": "groups-3",
+      "bucket": "groups",
+      "query": "show the skull",
+      "passed": false,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "matchedCount": 0,
+      "unmatchedCount": 0,
+      "returnedNames": [],
+      "unmatchedNames": [],
+      "reason": "no valid isolate/focus/show command with names (emitted: none)"
+    },
+    {
+      "id": "groups-4",
+      "bucket": "groups",
+      "query": "isolate the liver",
+      "passed": false,
+      "precision": 1,
+      "recall": 0.5,
+      "f1": 0.6666666666666666,
+      "matchedCount": 1,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Liver"
+      ],
+      "unmatchedNames": [],
+      "reason": "only 1 relevant name(s), need 2"
+    },
+    {
+      "id": "groups-5",
+      "bucket": "groups",
+      "query": "show the left lung",
+      "passed": true,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "matchedCount": 2,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Superior lobe of left lung",
+        "Inferior lobe of left lung"
+      ],
+      "unmatchedNames": [],
+      "reason": "ok"
+    },
+    {
+      "id": "groups-6",
+      "bucket": "groups",
+      "query": "isolate the rotator cuff",
+      "passed": false,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "matchedCount": 0,
+      "unmatchedCount": 0,
+      "returnedNames": [],
+      "unmatchedNames": [],
+      "reason": "no valid isolate/focus command with names (emitted: none)"
+    },
+    {
+      "id": "synonyms-1",
+      "bucket": "synonyms",
+      "query": "show the kneecap",
+      "passed": false,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "matchedCount": 0,
+      "unmatchedCount": 0,
+      "returnedNames": [],
+      "unmatchedNames": [],
+      "reason": "no valid isolate/focus/show command with names (emitted: none)"
+    },
+    {
+      "id": "synonyms-2",
+      "bucket": "synonyms",
+      "query": "isolate the collarbone",
+      "passed": false,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "matchedCount": 0,
+      "unmatchedCount": 0,
+      "returnedNames": [],
+      "unmatchedNames": [],
+      "reason": "no valid isolate/focus command with names (emitted: none)"
+    },
+    {
+      "id": "synonyms-3",
+      "bucket": "synonyms",
+      "query": "show the hamstrings",
+      "passed": false,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "matchedCount": 0,
+      "unmatchedCount": 0,
+      "returnedNames": [],
+      "unmatchedNames": [],
+      "reason": "no valid isolate/focus/show command with names (emitted: none)"
+    },
+    {
+      "id": "synonyms-4",
+      "bucket": "synonyms",
+      "query": "show the quadriceps",
+      "passed": false,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "matchedCount": 0,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Hip bone.l",
+        "Hip bone.r",
+        "Long head of triceps brachii.l",
+        "Long head of triceps brachii.r",
+        "Articular capsule of hip joint.l",
+        "Articular capsule of hip joint.r",
+        "Medial head of triceps brachii.l",
+        "Medial head of triceps brachii.r",
+        "Lateral head of triceps brachii.l",
+        "Lateral head of triceps brachii.r",
+        "Subtendinous bursa of triceps brachii muscle.l",
+        "Subtendinous bursa of triceps brachii muscle.r"
+      ],
+      "unmatchedNames": [],
+      "reason": "only 0 relevant name(s), need 2; precision 0.00 below 0.5"
+    },
+    {
+      "id": "synonyms-5",
+      "bucket": "synonyms",
+      "query": "show the windpipe",
+      "passed": false,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "matchedCount": 0,
+      "unmatchedCount": 0,
+      "returnedNames": [],
+      "unmatchedNames": [],
+      "reason": "no valid isolate/focus/show command with names (emitted: none)"
+    },
+    {
+      "id": "multilingual-1",
+      "bucket": "multilingual",
+      "query": "muestra el corazón",
+      "passed": true,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "matchedCount": 3,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Great cardiac vein",
+        "Middle cardiac vein",
+        "Circumflex artery of heart"
+      ],
+      "unmatchedNames": [],
+      "reason": "ok"
+    },
+    {
+      "id": "multilingual-2",
+      "bucket": "multilingual",
+      "query": "show femur sinistrum",
+      "passed": true,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "matchedCount": 1,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Femur.l"
+      ],
+      "unmatchedNames": [],
+      "reason": "ok"
+    },
+    {
+      "id": "multilingual-3",
+      "bucket": "multilingual",
+      "query": "muestra el cráneo",
+      "passed": false,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "matchedCount": 0,
+      "unmatchedCount": 0,
+      "returnedNames": [],
+      "unmatchedNames": [],
+      "reason": "no valid isolate/focus/show command with names (emitted: none)"
+    },
+    {
+      "id": "multilingual-4",
+      "bucket": "multilingual",
+      "query": "show musculus biceps brachii",
+      "passed": true,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "matchedCount": 4,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Long head of biceps brachii.l",
+        "Long head of biceps brachii.r",
+        "Short head of biceps brachii.l",
+        "Short head of biceps brachii.r"
+      ],
+      "unmatchedNames": [],
+      "reason": "ok"
+    },
+    {
+      "id": "typos-1",
+      "bucket": "typos",
+      "query": "show the femor",
+      "passed": true,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "matchedCount": 2,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Femur.l",
+        "Femur.r"
+      ],
+      "unmatchedNames": [],
+      "reason": "ok"
+    },
+    {
+      "id": "typos-2",
+      "bucket": "typos",
+      "query": "isolate bicepts",
+      "passed": true,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "matchedCount": 4,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Long head of biceps brachii.l",
+        "Long head of biceps brachii.r",
+        "Short head of biceps brachii.l",
+        "Short head of biceps brachii.r"
+      ],
+      "unmatchedNames": [],
+      "reason": "ok"
+    },
+    {
+      "id": "typos-3",
+      "bucket": "typos",
+      "query": "show the clavicl",
+      "passed": true,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "matchedCount": 2,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Clavicle.l",
+        "Clavicle.r"
+      ],
+      "unmatchedNames": [],
+      "reason": "ok"
+    },
+    {
+      "id": "laterality_and_compound-1",
+      "bucket": "laterality_and_compound",
+      "query": "show the right kidney",
+      "passed": true,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "matchedCount": 1,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Kidney.r"
+      ],
+      "unmatchedNames": [],
+      "reason": "ok"
+    },
+    {
+      "id": "laterality_and_compound-2",
+      "bucket": "laterality_and_compound",
+      "query": "show both clavicles",
+      "passed": true,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "matchedCount": 2,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Clavicle.l",
+        "Clavicle.r"
+      ],
+      "unmatchedNames": [],
+      "reason": "ok"
+    },
+    {
+      "id": "laterality_and_compound-3",
+      "bucket": "laterality_and_compound",
+      "query": "fade everything except the heart",
+      "passed": false,
+      "precision": 1,
+      "recall": 0.5,
+      "f1": 0.6666666666666666,
+      "matchedCount": 1,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Circumflex artery of heart"
+      ],
+      "unmatchedNames": [],
+      "reason": "only 1 relevant name(s), need 2"
+    }
+  ],
+  "edgeCases": [
+    {
+      "id": "r30-3",
+      "bucket": "compound_multi_commands",
+      "query": "isolate both red nuclei along with the rubrospinal tract",
+      "passed": false,
+      "precision": 0.6666666666666666,
+      "recall": 0.6666666666666666,
+      "f1": 0.6666666666666666,
+      "matchedCount": 2,
+      "unmatchedCount": 0,
+      "returnedNames": [
+        "Red nucleus.l",
+        "Red nucleus.r",
+        "Rubrospinal tract"
+      ],
+      "unmatchedNames": [],
+      "reason": "only 2 relevant name(s), need 3"
+    }
+  ]
+}
