@@ -266,10 +266,36 @@ export interface CameraGoal {
   target: Vec3;
 }
 
-export function computeCameraGoal(bounds: Bounds, direction: Vec3, fovDegrees: number, aspect: number): CameraGoal {
-  const target = boundsCenter(bounds);
+/** Largest share of the viewport height an overlay at the bottom may take away from the framing. */
+const MAX_BOTTOM_INSET = 0.45;
+
+/** Screen-up direction of a camera looking along `-direction` with the world's +Y as its up hint. */
+function screenUp(unit: Vec3): Vec3 {
+  const along = unit[1];
+  const up: Vec3 = [-unit[0] * along, 1 - unit[1] * along, -unit[2] * along];
+  return Math.hypot(...up) < 1e-3 ? [0, 0, -Math.sign(along || 1)] : normalize(up);
+}
+
+/**
+ * Camera that frames `bounds` seen from `direction`. `bottomInset` is the share (0..1) of the viewport height
+ * covered by an overlay along its bottom edge (the chat composer): the structure is fitted into, and centred
+ * on, the part of the viewport that stays visible above it.
+ */
+export function computeCameraGoal(
+  bounds: Bounds,
+  direction: Vec3,
+  fovDegrees: number,
+  aspect: number,
+  bottomInset = 0,
+): CameraGoal {
+  const center = boundsCenter(bounds);
   const unit = normalize(direction);
-  const distance = fitDistance(boundsRadius(bounds), fovDegrees, aspect);
+  const inset = Math.min(MAX_BOTTOM_INSET, Math.max(0, Number.isFinite(bottomInset) ? bottomInset : 0));
+  const distance = fitDistance(boundsRadius(bounds), fovDegrees, aspect) / (1 - inset);
+  // Looking slightly below the structure lifts it into the visible part of the viewport.
+  const lift = inset * distance * Math.tan((fovDegrees * Math.PI) / 360);
+  const up = screenUp(unit);
+  const target: Vec3 = [center[0] - up[0] * lift, center[1] - up[1] * lift, center[2] - up[2] * lift];
   return {
     target,
     position: [target[0] + unit[0] * distance, target[1] + unit[1] * distance, target[2] + unit[2] * distance],

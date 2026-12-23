@@ -46,6 +46,17 @@ describe("fuzzyMatch", () => {
     expect(fuzzyMatch("femur", "femur of the left leg")).toBeNull();
   });
 
+  it("reads a phrase word by word: one different word makes it another term", () => {
+    expect(fuzzyMatch("medial collateral ligament knee", "medial collateral ligament ankle")).toBeNull();
+    expect(fuzzyMatch("anterior cruciate ligament", "posterior cruciate ligament")).toBeNull();
+    expect(fuzzyMatch("left kidney cortex", "left kidney medulla")).toBeNull();
+  });
+
+  it("still reads misspellings inside a phrase", () => {
+    expect(fuzzyMatch("colateral ligament", "collateral ligament")?.method).toBe("edit");
+    expect(fuzzyMatch("medial colateral ligamnet", "medial collateral ligament")).not.toBeNull();
+  });
+
   it("reads a phonetic spelling through the Soundex code", () => {
     const hit = fuzzyMatch("nuemonia", "pneumonia");
     expect(hit).not.toBeNull();

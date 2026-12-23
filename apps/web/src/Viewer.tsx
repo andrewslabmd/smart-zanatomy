@@ -29,6 +29,8 @@ import {
 
 const ANTERIOR: Vec3 = [0, 0, 1];
 const TRANSITION_MS = 450;
+/** Height (px) the chat composer covers along the bottom edge of the viewport: framing keeps clear of it. */
+const COMPOSER_CLEARANCE_PX = 170;
 
 interface ViewerProps {
   registry: ModelRegistry | null;
@@ -237,14 +239,15 @@ function resolveGoal(
   orbitTarget: THREE.Vector3,
   aspect: number,
   activeNames: readonly string[] | null,
+  bottomInset: number,
 ): CameraGoal | null {
   const { target } = request;
   switch (target.kind) {
     case "reset":
-      return registry.framingBounds ? computeCameraGoal(registry.framingBounds, ANTERIOR, camera.fov, aspect) : null;
+      return registry.framingBounds ? computeCameraGoal(registry.framingBounds, ANTERIOR, camera.fov, aspect, bottomInset) : null;
     case "preset": {
       const bounds = (activeNames ? structuresBounds(registry, activeNames) : null) ?? registry.framingBounds;
-      return bounds ? computeCameraGoal(bounds, presetDirection(target.preset), camera.fov, aspect) : null;
+      return bounds ? computeCameraGoal(bounds, presetDirection(target.preset), camera.fov, aspect, bottomInset) : null;
     }
     case "frame": {
       const bounds = structuresBounds(registry, target.names);
@@ -252,7 +255,7 @@ function resolveGoal(
       // Keep the current viewing direction while framing the structures.
       const current = toTuple(camera.position.clone().sub(orbitTarget));
       const hasDirection = Math.hypot(...current) > 1e-6;
-      return computeCameraGoal(bounds, hasDirection ? normalize(current) : ANTERIOR, camera.fov, aspect);
+      return computeCameraGoal(bounds, hasDirection ? normalize(current) : ANTERIOR, camera.fov, aspect, bottomInset);
     }
   }
 }
@@ -273,11 +276,13 @@ function CameraRig({
   const transition = useRef<Transition | null>(null);
   const aspectRef = useRef(1);
   aspectRef.current = size.width / Math.max(size.height, 1);
+  const insetRef = useRef(0);
+  insetRef.current = COMPOSER_CLEARANCE_PX / Math.max(size.height, 1);
 
   useEffect(() => {
     const controls = controlsRef.current;
     if (!request || !registry || !controls || !(camera instanceof THREE.PerspectiveCamera)) return;
-    const goal = resolveGoal(request, registry, camera, controls.target, aspectRef.current, activeNames);
+    const goal = resolveGoal(request, registry, camera, controls.target, aspectRef.current, activeNames, insetRef.current);
     if (!goal) return;
     if (request.immediate) {
       transition.current = null;

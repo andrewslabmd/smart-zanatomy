@@ -5,6 +5,7 @@ import {
   isQualifierConcept,
   normalizeText,
   phoneticKey,
+  positionEponyms,
   typoBudget,
   typoDistance,
   type QueryPhrase,
@@ -184,7 +185,11 @@ export class Catalog {
 
   private vocabularyCache: { word: string; key: string }[] | null = null;
 
-  constructor(readonly items: readonly CatalogItem[]) {
+  /** `spellingFrom`: a catalog whose words decide what counts as a misspelling (a scoped view of it shares them). */
+  constructor(
+    readonly items: readonly CatalogItem[],
+    private readonly spellingFrom?: Catalog,
+  ) {
     this.names = new Set(items.map((item) => item.name));
     this.itemByName = new Map(items.map((item) => [item.name, item]));
     this.indexed = items.map(indexName);
@@ -205,6 +210,7 @@ export class Catalog {
 
   /** Every distinct accent-free word that occurs in a raw name, with its phonetic key. */
   private get vocabulary(): { word: string; key: string }[] {
+    if (this.spellingFrom !== undefined) return this.spellingFrom.vocabulary;
     if (this.vocabularyCache === null) {
       const words = new Set<string>();
       for (const entry of this.indexed) for (const word of entry.words) words.add(word);
@@ -339,6 +345,8 @@ export class Catalog {
   private completeHits(phrase: QueryPhrase): { hits: PhraseHit[]; relaxed: boolean } {
     const full = this.matchPhrase(phrase).filter((hit) => hit.matched === phrase.concepts.length);
     if (full.length > 0) return { hits: full, relaxed: false };
+    const eponymous = this.eponymousHits(phrase);
+    if (eponymous.length > 0) return { hits: eponymous, relaxed: true };
     const qualifiers = phrase.concepts.flatMap((concept, index) => (isQualifierConcept(concept) ? [index] : []));
     for (let size = 1; size <= Math.min(qualifiers.length, phrase.concepts.length - 1); size++) {
       for (const dropped of subsetsOfSize(qualifiers, size)) {
@@ -348,6 +356,25 @@ export class Catalog {
       }
     }
     return { hits: [], relaxed: false };
+  }
+
+  /**
+   * Names satisfying the phrase once its position qualifiers ("medial", "lateral") may also be spelled as the
+   * bone the structure runs to (see `positionEponyms`). Only tried once no name satisfies the phrase as typed.
+   */
+  private eponymousHits(phrase: QueryPhrase): PhraseHit[] {
+    const widened = phrase.concepts.map((concept) => [...concept, ...positionEponyms(concept)]);
+    if (widened.every((concept, index) => concept.length === phrase.concepts[index]?.length)) return [];
+    return this.matchPhrase({ side: phrase.side, concepts: widened }).filter((hit) => hit.matched === widened.length);
+  }
+
+  /**
+   * Like `resolvePhrase`, restricted to the given raw names (the members of a region): the phrase is read
+   * inside that scope only, with the same qualifier relaxations; a word is a misspelling only when the whole
+   * model does not know it. Every returned name is an item of this catalog.
+   */
+  resolveWithin(scope: Iterable<string>, phrase: QueryPhrase, maxItems: number): CatalogItem[] {
+    return new Catalog(this.itemsByNames(scope), this).resolvePhrase(phrase, maxItems);
   }
 
   /**

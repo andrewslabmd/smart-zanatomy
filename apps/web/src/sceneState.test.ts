@@ -194,6 +194,32 @@ describe("camera helpers", () => {
     expect(goal.position[2]).toBeCloseTo(0);
   });
 
+  it("keeps the framing clear of an overlay along the bottom edge", () => {
+    const plain = computeCameraGoal(box, presetDirection("anterior"), 35, 1.6);
+    const inset = computeCameraGoal(box, presetDirection("anterior"), 35, 1.6, 0.25);
+    // Looks below the structure so that it sits in the visible part, and backs off to still fit that part.
+    expect(inset.target[1]).toBeLessThan(plain.target[1]);
+    expect(inset.target[0]).toBeCloseTo(plain.target[0]);
+    expect(inset.position[2] - inset.target[2]).toBeGreaterThan(plain.position[2] - plain.target[2]);
+    // The structure's centre lands at the middle of the visible area: a quarter of the half-height above the view centre.
+    const distance = inset.position[2] - inset.target[2];
+    const halfExtent = distance * Math.tan((35 * Math.PI) / 360);
+    expect((plain.target[1] - inset.target[1]) / halfExtent).toBeCloseTo(0.25);
+  });
+
+  it("ignores a missing or absurd inset and copes with a view straight down", () => {
+    const plain = computeCameraGoal(box, presetDirection("left"), 35, 1.6);
+    expect(computeCameraGoal(box, presetDirection("left"), 35, 1.6, Number.NaN)).toEqual(plain);
+    expect(computeCameraGoal(box, presetDirection("left"), 35, 1.6, -1)).toEqual(plain);
+    const capped = computeCameraGoal(box, presetDirection("left"), 35, 1.6, 5);
+    expect(Number.isFinite(capped.position[0])).toBe(true);
+    for (const preset of ["superior", "inferior"] as const) {
+      const goal = computeCameraGoal(box, presetDirection(preset), 35, 1.6, 0.25);
+      expect([...goal.position, ...goal.target].every(Number.isFinite)).toBe(true);
+      expect(goal.target[1]).toBeCloseTo(1);
+    }
+  });
+
   it("eases between 0 and 1", () => {
     expect(easeInOutCubic(0)).toBe(0);
     expect(easeInOutCubic(1)).toBe(1);

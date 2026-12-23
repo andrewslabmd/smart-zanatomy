@@ -578,6 +578,21 @@ const QUALIFIER_WORDS = new Set([
   "proximal", "distal", "upper", "lower", "external", "internal", "dorsal", "ventral",
 ]);
 
+/**
+ * Qualifiers of position that the raw names of a limb joint replace by the bone the structure runs to: the
+ * medial collateral ligament of the knee is catalogued as the tibial collateral ligament, that of the elbow as
+ * the ulnar one; the lateral ones as the fibular and the radial collateral ligaments.
+ */
+const POSITION_EPONYMS: Readonly<Record<string, readonly string[]>> = {
+  medial: ["tibial", "ulnar"],
+  lateral: ["fibular", "radial"],
+};
+
+/** The bone words that may stand for the position word of a qualifier concept; empty for any other concept. */
+export function positionEponyms(concept: readonly string[]): string[] {
+  return [...new Set(concept.flatMap((alternative) => POSITION_EPONYMS[alternative] ?? []))];
+}
+
 /** True for a concept that only qualifies a structure ("short", "anterior"), whatever the language it was typed in. */
 export function isQualifierConcept(concept: readonly string[]): boolean {
   return concept.some((alternative) => QUALIFIER_WORDS.has(alternative));

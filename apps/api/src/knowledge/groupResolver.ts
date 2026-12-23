@@ -14,6 +14,8 @@
  *  4. head: for a phrase with a relative clause ("the X that does Y"), the exact / words reading of X alone,
  *     when X names at least two concepts;
  *     4b. the same exact reading of the phrase without its "bone" noun ("hueso del talon" is the heel);
+ *  4c. scoped: a concept names a region ("knee" is the "Knee joint") and the others name a structure that the
+ *     members of the region contain ("the medial collateral ligament of the knee"): those members only;
  *  5. fuzzy: the closest group name or alias spelling of the typed words (edit distance, trigram, Soundex).
  * A phrase that is exactly the name of a raw structure is no group request at all (catalog layer).
  * A phrase that no group designates, or that points back to an earlier entity, is left to the other layers.
@@ -26,7 +28,7 @@ import type { Group } from "./buildGroups.js";
 import type { GroupIndex } from "./groupIndex.js";
 import { sideOfRawName } from "./laterality.js";
 
-export type GroupMatchMethod = "exact" | "prefix" | "words" | "head" | "fuzzy";
+export type GroupMatchMethod = "exact" | "prefix" | "words" | "head" | "scoped" | "fuzzy";
 
 export interface ResolvedGroup {
   id: string;
@@ -72,6 +74,8 @@ function spellings(concepts: readonly (readonly string[])[]): string[] {
 interface Found {
   method: GroupMatchMethod;
   groups: Group[];
+  /** Raw names of a group a phrase designates only in part (see `findScopedGroups`), by group id. */
+  scoped?: ReadonlyMap<string, readonly string[]>;
 }
 
 function firstFound(texts: readonly string[], lookup: (text: string) => Group[]): Group[] {
@@ -118,6 +122,42 @@ function findWithoutCategoryNoun(
   return firstFound(spellings(rest), (text) => groups.find(text, aliasIndex, false));
 }
 
+/** A phrase that would select more names than this inside one region is not a precise designation. */
+const MAX_SCOPED_NAMES = 60;
+
+/** The regions (joints, limbs) a single concept of a phrase names: the groups of its shortest group name. */
+function regionGroups(concept: readonly string[], groups: GroupIndex, aliasIndex?: AliasIndex): Group[] {
+  for (const text of spellings([concept])) {
+    const found = groups.find(text, aliasIndex, true);
+    if (found.length === 0) continue;
+    const shortest = Math.min(...found.map((group) => group.name.split(/\s+/).length));
+    return found.filter((group) => group.name.split(/\s+/).length === shortest);
+  }
+  return [];
+}
+
+/**
+ * "The X of the knee": one concept of the phrase names a region (a group such as "Knee joint") and the other
+ * concepts name a structure that the region's members contain, whatever the raw names call the region
+ * (they spell the medial collateral ligament of the knee as the tibial collateral ligament). The phrase is
+ * then exactly those members, nothing else of the region and nothing of another one. Needs at least one
+ * concept besides the region, and a non-empty answer inside the region.
+ */
+function findScopedGroups(phrase: QueryPhrase, catalog: Catalog, groups: GroupIndex, aliasIndex?: AliasIndex): Found | null {
+  const concepts = catalog.correctPhrase(phrase).concepts;
+  if (concepts.length < 2) return null;
+  for (const [at, concept] of concepts.entries()) {
+    const rest = concepts.filter((_, index) => index !== at);
+    for (const region of regionGroups(concept, groups, aliasIndex)) {
+      const members = catalog.resolveWithin(groups.wholeMembers(region), { side: phrase.side, concepts: rest }, MAX_SCOPED_NAMES);
+      if (members.length > 0) {
+        return { method: "scoped", groups: [region], scoped: new Map([[region.id, members.map((item) => item.name)]]) };
+      }
+    }
+  }
+  return null;
+}
+
 function findGroups(phrase: QueryPhrase, catalog: Catalog, groups: GroupIndex, aliasIndex?: AliasIndex): Found | null {
   const corrected = catalog.correctPhrase(phrase);
   const texts = spellings(corrected.concepts);
@@ -143,6 +183,8 @@ function findGroups(phrase: QueryPhrase, catalog: Catalog, groups: GroupIndex, a
   if (head.length > 0) return { method: "head", groups: head };
   const bare = findWithoutCategoryNoun(phrase, catalog, groups, aliasIndex);
   if (bare.length > 0) return { method: "words", groups: bare };
+  const scoped = findScopedGroups(phrase, catalog, groups, aliasIndex);
+  if (scoped !== null) return scoped;
   const typed = phrase.concepts.map((concept) => concept[0] ?? "").join(" ");
   const fuzzy = groups.fuzzyFind(typed, aliasIndex);
   return fuzzy.length > 0 ? { method: "fuzzy", groups: fuzzy } : null;
@@ -163,10 +205,12 @@ function resolveGroup(
   side: Side | null,
   catalog: Catalog,
   index: GroupIndex,
+  scope?: readonly string[],
 ): ResolvedGroup | null {
-  const present = catalog.itemsByNames(index.wholeMembers(group)).map((item) => item.name);
+  const present = catalog.itemsByNames(scope ?? index.wholeMembers(group)).map((item) => item.name);
   const names = namesOfSide(present, side);
-  return names.length === 0 ? null : { id: group.id, name: group.name, method, side, names };
+  // A partial reading of a group is a group of its own: it must never replace the whole group of another phrase.
+  return names.length === 0 ? null : { id: scope === undefined ? group.id : `${group.id}#scoped`, name: group.name, method, side, names };
 }
 
 function resolvePhrase(
@@ -179,7 +223,9 @@ function resolvePhrase(
   if (phrase.concepts.length === 0 || (phrase.context?.length ?? 0) > 0) return null;
   const found = findGroups(phrase, catalog, groups, aliasIndex);
   if (found === null) return null;
-  const resolved = found.groups.flatMap((group) => resolveGroup(group, found.method, phrase.side, catalog, groups) ?? []);
+  const resolved = found.groups.flatMap(
+    (group) => resolveGroup(group, found.method, phrase.side, catalog, groups, found.scoped?.get(group.id)) ?? [],
+  );
   if (resolved.length === 0) return null;
   return { groups: resolved, names: [...new Set(resolved.flatMap((group) => group.names))] };
 }
