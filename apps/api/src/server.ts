@@ -7,7 +7,6 @@ import { z } from "zod";
 import { handleChat, runClaude, type ClaudeRunner } from "./assistant.js";
 import { chatRequestSchema } from "./commands.js";
 import type { Catalog } from "./glbCatalog.js";
-import type { KnowledgeIndex } from "./knowledge/resolver.js";
 
 export const MODEL_ROUTE = "/api/model/z-anatomy-raw.glb";
 const MAX_BODY_BYTES = 256 * 1024;
@@ -20,8 +19,6 @@ export interface ServerOptions {
   /** Absolute path of the raw GLB. */
   modelPath: string;
   runner?: ClaudeRunner;
-  /** Alias / synonym / fuzzy / laterality index; built from the catalog alone when omitted. */
-  knowledge?: KnowledgeIndex;
 }
 
 class HttpError extends Error {
@@ -176,7 +173,7 @@ async function route(req: http.IncomingMessage, res: http.ServerResponse, option
         sendJson(res, 400, { error: "Invalid chat request", issues: parsed.error.issues });
         return;
       }
-      const outcome = await handleChat(parsed.data, options.catalog, runner, options.knowledge);
+      const outcome = await handleChat(parsed.data, options.catalog, runner);
       sendJson(res, outcome.status, outcome.body);
       return;
     }

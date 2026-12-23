@@ -1,6 +1,5 @@
 import { open } from "node:fs/promises";
 import { z } from "zod";
-import { emptyGroupIndex, loadGroupIndex, type AnatomyGroup, type GroupIndex } from "./knowledge/groupsIndex.js";
 
 const GLB_MAGIC = 0x46546c67; // "glTF"
 const GLB_VERSION = 2;
@@ -113,31 +112,9 @@ export class Catalog {
   readonly names: ReadonlySet<string>;
   private readonly indexed: readonly IndexedItem[];
 
-  constructor(
-    readonly items: readonly CatalogItem[],
-    /** Layer 1 anatomical group index; members are exact raw names of this catalog. */
-    readonly groups: GroupIndex = emptyGroupIndex,
-  ) {
+  constructor(readonly items: readonly CatalogItem[]) {
     this.names = new Set(items.map((item) => item.name));
     this.indexed = items.map((item) => ({ item, lower: item.name.toLowerCase() }));
-  }
-
-  /** The same catalog items with a group index attached. */
-  withGroups(groups: GroupIndex): Catalog {
-    return new Catalog(this.items, groups);
-  }
-
-  /**
-   * Every member of a group that exists verbatim in this catalog, in the group's order and without
-   * any size cap. Members missing from the GLB (stale index data) are dropped, never rewritten.
-   */
-  groupMembers(group: AnatomyGroup): string[] {
-    return group.members.filter((name) => this.names.has(name));
-  }
-
-  /** Groups whose name, id or alias matches the query (see GroupIndex.find); best first. */
-  findGroups(query: string, limit = 10): AnatomyGroup[] {
-    return this.groups.find(query, limit).map((match) => match.group);
   }
 
   get size(): number {
@@ -186,15 +163,10 @@ function isMissingFile(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT";
 }
 
-/**
- * Loads the catalog from a GLB header. A missing file yields an empty catalog. When `groupsPath` is
- * given, the group index is attached (a missing groups file yields an empty index).
- */
-export async function loadCatalog(glbPath: string, groupsPath?: string): Promise<Catalog> {
+/** Loads the catalog from a GLB header. A missing file yields an empty catalog. */
+export async function loadCatalog(glbPath: string): Promise<Catalog> {
   try {
-    const items = extractMeshNodes(await readGlbJsonChunk(glbPath));
-    const groups = groupsPath === undefined ? emptyGroupIndex : await loadGroupIndex(groupsPath);
-    return new Catalog(items, groups);
+    return new Catalog(extractMeshNodes(await readGlbJsonChunk(glbPath)));
   } catch (error) {
     if (isMissingFile(error)) {
       return emptyCatalog;

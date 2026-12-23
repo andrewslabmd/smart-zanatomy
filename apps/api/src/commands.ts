@@ -10,13 +10,7 @@ export const VIEW_PRESETS = ["anterior", "posterior", "left", "right", "superior
 export const viewPresetSchema = z.enum(VIEW_PRESETS);
 export type ViewPreset = z.infer<typeof viewPresetSchema>;
 
-/**
- * Upper bound of names in one command. It is larger than the whole Z-Anatomy catalog (2886 meshes), so a
- * resolved group of any size fits in a single command; older clients only ever saw shorter lists.
- */
-export const MAX_COMMAND_NAMES = 4000;
-
-const namesSchema = z.array(z.string().min(1)).min(1).max(MAX_COMMAND_NAMES);
+const namesSchema = z.array(z.string().min(1)).min(1).max(500);
 
 export const sceneCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("focus"), names: namesSchema }),
@@ -76,24 +70,10 @@ export interface ResolvedCommands {
   unmatchedNames: string[];
 }
 
-/** Chunks only commands that are additive/subtractive; replace-style commands cannot be split safely. */
-function splitOversized(command: NamedSceneCommand, names: string[]): SceneCommand[] {
-  if (names.length <= MAX_COMMAND_NAMES) return [{ ...command, names }];
-  if (command.type !== "show" && command.type !== "hide") {
-    // isolate / focus / fade_others replace the previous state: a second chunk would undo the first.
-    return [{ ...command, names: names.slice(0, MAX_COMMAND_NAMES) }];
-  }
-  const chunks: SceneCommand[] = [];
-  for (let start = 0; start < names.length; start += MAX_COMMAND_NAMES) {
-    chunks.push({ ...command, names: names.slice(start, start + MAX_COMMAND_NAMES) });
-  }
-  return chunks;
-}
-
 /**
  * Keeps only names that exist verbatim in the catalog. Names that do not exist are
  * reported in `unmatchedNames` and never invented or "corrected". A command whose
- * names are all unmatched is dropped. A show/hide command above MAX_COMMAND_NAMES is chunked.
+ * names are all unmatched is dropped.
  */
 export function resolveCommands(commands: readonly SceneCommand[], knownNames: ReadonlySet<string>): ResolvedCommands {
   const resolved: SceneCommand[] = [];
@@ -115,7 +95,7 @@ export function resolveCommands(commands: readonly SceneCommand[], knownNames: R
       }
     }
     if (kept.length > 0) {
-      resolved.push(...splitOversized(command, kept));
+      resolved.push({ ...command, names: kept });
     }
   }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assistantOutputSchema, chatRequestSchema, MAX_COMMAND_NAMES, resolveCommands, sceneCommandSchema } from "./commands.js";
+import { assistantOutputSchema, chatRequestSchema, resolveCommands, sceneCommandSchema } from "./commands.js";
 
 const known = new Set(["Femur.l", "Femur.r", "Skull.s"]);
 
@@ -69,22 +69,6 @@ describe("resolveCommands", () => {
     const result = resolveCommands([{ type: "hide", names: ["Nope"] }], known);
     expect(result.commands).toEqual([]);
     expect(result.unmatchedNames).toEqual(["Nope"]);
-  });
-
-  it("accepts commands beyond the old 500-name limit and chunks show/hide above the new one", () => {
-    const many = Array.from({ length: MAX_COMMAND_NAMES + 10 }, (_, i) => `Muscle ${i}.s`);
-    const all = new Set(many);
-    expect(sceneCommandSchema.safeParse({ type: "isolate", names: many.slice(0, 900) }).success).toBe(true);
-    expect(sceneCommandSchema.safeParse({ type: "isolate", names: many }).success).toBe(false);
-    const hidden = resolveCommands([{ type: "hide", names: many.slice(0, 900) }], all);
-    expect(hidden.commands).toHaveLength(1);
-    const chunked = resolveCommands([{ type: "hide", names: [...many, ...many] }], all);
-    expect(chunked.commands.length).toBe(2);
-    for (const command of chunked.commands) expect(sceneCommandSchema.safeParse(command).success).toBe(true);
-    expect(chunked.matchedNames).toHaveLength(many.length);
-    const isolated = resolveCommands([{ type: "isolate", names: many }], all);
-    expect(isolated.commands).toHaveLength(1);
-    expect(sceneCommandSchema.safeParse(isolated.commands[0]).success).toBe(true);
   });
 
   it("de-duplicates names across commands", () => {
