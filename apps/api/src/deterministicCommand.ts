@@ -12,7 +12,7 @@ export const MAX_NAMES_PER_PHRASE = 60;
 /**
  * Several structures asked on one side only are framed from that side. Seen from the front, a deep structure
  * ("the brachialis on the right arm") hides behind a neighbour of the same list; the camera of its own side
- * looks at the whole list without crossing the body. Applies when the request is a showing request, at least
+ * looks at the whole list without crossing the body. Applies when the request is a showing or an "all but" fade request, at least
  * two structures are named, every one carries the same side, and the last framing command selects raw names
  * of that side only. Never replaces a view the commands already set.
  */
@@ -21,11 +21,15 @@ export function withSideView(commands: readonly SceneCommand[], analysis: QueryA
   if (analysis.phrases.length < 2 || commands.some((command) => command.type === "set_view")) return unchanged;
   const side = analysis.phrases[0]?.side ?? null;
   if (side === null || analysis.phrases.some((phrase) => phrase.side !== side)) return unchanged;
-  // One plain showing verb for the whole request; a part of an earlier structure ("its motor root") is not a list entry.
+  // One plain showing verb for the whole request (showing, or an explicit "fade everything except ...", both of
+  // which keep the listed structures opaque behind faded tissue); a part of an earlier structure ("its motor root")
+  // is not a list entry.
+  const verb = analysis.intent;
+  if (verb !== "focus" && verb !== "fade_others") return unchanged;
   const plainList = analysis.phrases.every(
-    (phrase) => (phrase.intent ?? analysis.intent) === "focus" && (phrase.context === undefined || phrase.context.length === 0),
+    (phrase) => (phrase.intent ?? verb) === verb && (phrase.context === undefined || phrase.context.length === 0),
   );
-  if (analysis.intent !== "focus" || !plainList) return unchanged;
+  if (!plainList) return unchanged;
   const framing = commands.filter((command) => command.type === "isolate" || command.type === "focus" || command.type === "fade_others");
   const last = framing[framing.length - 1];
   if (last === undefined || !hasNames(last) || !last.names.every((name) => sideOfRawName(name) === side)) return unchanged;

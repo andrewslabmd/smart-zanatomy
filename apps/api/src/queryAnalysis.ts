@@ -847,6 +847,38 @@ function shareCoordinatedHead(clauses: readonly Clause[]): void {
 }
 
 /**
+ * English words of the categories raw names end with ("Temporalis muscle", "Femoral artery"): a noun of one of them
+ * is the head noun of a structure, not its identity.
+ */
+const CATEGORY_WORDS = new Set([
+  "muscle", "tendon", "ligament", "artery", "vein", "nerve", "bone", "gland", "vessel", "fascia", "bursa",
+]);
+
+function isCategoryConcept(concept: readonly string[]): boolean {
+  return concept.some((alternative) => CATEGORY_WORDS.has(alternative));
+}
+
+/**
+ * A plural category noun closing a coordination is the head noun of every member of it ("the temporalis and the
+ * zygomaticus major muscles", "the radial and ulnar arteries"): an earlier clause that names a structure but has
+ * no category noun of its own receives it. A clause with a verb of its own starts another command and is not
+ * shared across. Only plural nouns are shared: they are what makes the reading a coordination of several
+ * structures of one category, so a singular "the femur and the biceps muscle" is left as two structures.
+ */
+function shareCategoryNoun(clauses: readonly Clause[]): void {
+  for (let position = clauses.length - 2; position >= 0; position--) {
+    const clause = clauses[position];
+    const next = clauses[position + 1];
+    if (clause === undefined || next === undefined) continue;
+    const { phrase } = clause;
+    if (!namesEntity(phrase) || phrase.branches.length > 0 || phrase.anaphoric || phrase.concepts.some(isCategoryConcept)) continue;
+    if (next.phrase.branches.length > 0 || next.phrase.anaphoric || detectIntent(next.tokens.filter((token) => !ONLY_WORDS.has(token))) !== null) continue;
+    const noun = next.phrase.concepts.find((concept) => isCategoryConcept(concept) && (concept[0] ?? "").endsWith("s"));
+    if (noun !== undefined && next.phrase.concepts.length > 1) phrase.concepts.push([...noun]);
+  }
+}
+
+/**
  * A clause that only names a side ("... the left optic nerve and the right") refers back to the entity before
  * it when no structure follows it, or when it names the side the entity does not have yet. Otherwise its side
  * belongs to the next structure ("left and right femur"). A clause with a verb of its own starts a new request.
@@ -932,6 +964,7 @@ export function analyseQuery(message: string): QueryAnalysis {
   let previousIntent: Intent | null = null;
   const clauses: Clause[] = splitPhrases(entityText(message, intent)).map((tokens) => ({ tokens, phrase: analysePhrase(tokens) }));
   shareCoordinatedHead(clauses);
+  shareCategoryNoun(clauses);
   for (const [position, clause] of clauses.entries()) {
     const { tokens, phrase } = clause;
     if (intent !== "fade_others") {
