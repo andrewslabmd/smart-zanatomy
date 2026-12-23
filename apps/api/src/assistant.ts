@@ -369,7 +369,7 @@ export async function handleChat(
   const grounded = groundedNames(analysis, catalog, groups);
   const restricted = grounded === null ? resolved.commands : restrictToGrounded(resolved.commands, grounded);
   // A command on any member of a resolved group carries every member of it.
-  const commands = solidifyFocus(expandToGroups(restricted, groups), analysis, groups);
+  const commands = solidifyFocus(expandToGroups(restricted, groups), analysis, groups, catalog);
   return {
     status: 200,
     body: {

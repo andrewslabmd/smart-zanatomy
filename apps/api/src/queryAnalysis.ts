@@ -756,11 +756,55 @@ export function isNonEntityWord(token: string): boolean {
   );
 }
 
+/** The phrases one named entity expanded to, with the sides said about it so far (a later "... and the right" widens them). */
+interface EntityGroup {
+  entries: QueryPhrase[];
+  sides: Set<Side>;
+  bilateral: boolean;
+  intent: Intent | null;
+}
+
+interface Clause {
+  tokens: string[];
+  phrase: AnalysedPhrase;
+}
+
+function namesEntity(phrase: AnalysedPhrase): boolean {
+  return phrase.concepts.length > 0 || phrase.branches.length > 0;
+}
+
+/**
+ * A clause that only names a side ("... the left optic nerve and the right") refers back to the entity before
+ * it when no structure follows it, or when it names the side the entity does not have yet. Otherwise its side
+ * belongs to the next structure ("left and right femur"). A clause with a verb of its own starts a new request.
+ */
+function refersBack(
+  clause: Clause,
+  group: EntityGroup | null,
+  pendingSides: ReadonlySet<Side>,
+  following: readonly Clause[],
+): boolean {
+  const { phrase, tokens } = clause;
+  if (group === null || phrase.sides.size === 0 || phrase.bilateral || pendingSides.size > 0) return false;
+  const ownIntent = detectIntent(tokens.filter((token) => !ONLY_WORDS.has(token)));
+  if (ownIntent !== null && ownIntent !== group.intent) return false;
+  if (!following.some((next) => namesEntity(next.phrase))) return true;
+  return group.sides.size > 0 && !group.bilateral && [...phrase.sides].every((side) => !group.sides.has(side));
+}
+
+/** Adds sides to an entity group: one side keeps the filter, both sides (or a both-sides word) remove it. */
+function widenGroup(group: EntityGroup, sides: ReadonlySet<Side>): void {
+  for (const side of sides) group.sides.add(side);
+  const only = group.sides.size === 1 && !group.bilateral ? ([...group.sides][0] ?? null) : null;
+  for (const entry of group.entries) entry.side = only;
+}
+
 export function analyseQuery(message: string): QueryAnalysis {
   const allTokens = tokenize(message);
   const intent = detectIntent(allTokens);
   const scopedToSelection = allTokens.some((token) => ONLY_WORDS.has(token));
   const phrases: QueryPhrase[] = [];
+  let group: EntityGroup | null = null;
   // Each clause carries its own verb ("isolate X and then zoom on Y"); a clause without one continues the last.
   let lastIntent: Intent | null = null;
   // The last phrase that named an entity in full: a pronoun in a later phrase points back to it.
@@ -768,12 +812,17 @@ export function analyseQuery(message: string): QueryAnalysis {
   // Sides named in a phrase without any structure ("left and right femur") belong to the next structure.
   const pending = new Set<Side>();
   let pendingBilateral = false;
-  for (const tokens of splitPhrases(entityText(message, intent))) {
-    const phrase = analysePhrase(tokens);
+  const clauses: Clause[] = splitPhrases(entityText(message, intent)).map((tokens) => ({ tokens, phrase: analysePhrase(tokens) }));
+  for (const [position, clause] of clauses.entries()) {
+    const { tokens, phrase } = clause;
     if (intent !== "fade_others") {
       lastIntent = detectIntent(tokens.filter((token) => !ONLY_WORDS.has(token))) ?? lastIntent;
     }
-    if (phrase.concepts.length === 0 && phrase.branches.length === 0) {
+    if (!namesEntity(phrase)) {
+      if (group !== null && refersBack(clause, group, pending, clauses.slice(position + 1))) {
+        widenGroup(group, phrase.sides);
+        continue;
+      }
       for (const side of phrase.sides) pending.add(side);
       pendingBilateral ||= phrase.bilateral;
       continue;
@@ -788,17 +837,24 @@ export function analyseQuery(message: string): QueryAnalysis {
     if (scopedToSelection && phraseIntent === "focus") phraseIntent = "isolate";
     // An alias with several expansions (an eponym spanning several structures) gives one phrase per expansion.
     let first = true;
+    const entries: QueryPhrase[] = [];
+    const groupSides = new Set(sides);
     for (const concepts of expandBranches(phrase.concepts, phrase.branches)) {
       const entry: QueryPhrase = { side, concepts, intent: phraseIntent };
       if (phrase.anaphoric && anchor !== null) {
         entry.context = anchor.concepts;
-        if (sides.size === 0 && !bilateral) entry.side = anchor.side;
+        if (sides.size === 0 && !bilateral) {
+          entry.side = anchor.side;
+          if (anchor.side !== null) groupSides.add(anchor.side);
+        }
       } else if (first) {
         anchor = entry;
       }
       first = false;
+      entries.push(entry);
       phrases.push(entry);
     }
+    group = { entries, sides: groupSides, bilateral, intent: phraseIntent };
   }
   return { intent, phrases };
 }

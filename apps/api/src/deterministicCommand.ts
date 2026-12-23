@@ -3,10 +3,17 @@ import type { Catalog } from "./glbCatalog.js";
 import { resolveAliasItems } from "./knowledge/aliasResolver.js";
 import type { AliasIndex } from "./knowledge/aliasIndex.js";
 import type { GroupResolution } from "./knowledge/groupResolver.js";
-import type { Intent, QueryAnalysis } from "./queryAnalysis.js";
+import { sideOfRawName } from "./knowledge/laterality.js";
+import type { Intent, QueryAnalysis, QueryPhrase } from "./queryAnalysis.js";
 
 /** A phrase that would select more raw names than this is too generic to act on without the model. */
 export const MAX_NAMES_PER_PHRASE = 60;
+
+/** Whether raw names cover both the left and the right side of a structure. */
+export function coversBothSides(names: readonly string[]): boolean {
+  const sides = new Set(names.map((name) => sideOfRawName(name)));
+  return sides.has("l") && sides.has("r");
+}
 
 export interface DeterministicPlan {
   /** The first command the request itself asked for (the only one for a single-verb request). */
@@ -37,7 +44,7 @@ export function planDeterministicCommand(
   if (analysis.intent === null) return null;
   // Every phrase is acted on with the verb of its own clause ("isolate X, then zoom on Y"); consecutive
   // phrases that share a verb make one command.
-  const runs: { intent: Intent; names: Set<string>; solid: boolean }[] = [];
+  const runs: { intent: Intent; names: Set<string>; solid: boolean; paired: boolean }[] = [];
   analysis.phrases.forEach((phrase, index) => {
     const intent = phrase.intent ?? analysis.intent;
     const grouped = groups?.phrases[index]?.names;
@@ -45,10 +52,11 @@ export function planDeterministicCommand(
     if (intent === null || names.length === 0) return;
     let run = runs[runs.length - 1];
     if (run === undefined || run.intent !== intent) {
-      run = { intent, names: new Set<string>(), solid: true };
+      run = { intent, names: new Set<string>(), solid: true, paired: true };
       runs.push(run);
     }
     run.solid &&= grouped !== undefined;
+    run.paired &&= grouped !== undefined || exactPairedNames(phrase, catalog).length > 0;
     for (const name of names) run.names.add(name);
   });
   return planFromGroups(runs);
@@ -56,13 +64,13 @@ export function planDeterministicCommand(
 
 /** Builds the plan of command groups (one verb, its raw names): the shape shared by every resolver layer. */
 export function planFromGroups(
-  groups: readonly { intent: Intent; names: ReadonlySet<string>; solid?: boolean }[],
+  groups: readonly { intent: Intent; names: ReadonlySet<string>; solid?: boolean; paired?: boolean }[],
 ): DeterministicPlan | null {
   if (groups.length === 0) return null;
   const commands: SceneCommand[] = [];
   let primary: SceneCommand | null = null;
   const sentences: string[] = [];
-  for (const { intent, names, solid } of groups) {
+  for (const { intent, names, solid, paired } of groups) {
     // Commands that replace the selection carry at most MAX_NAMES_PER_COMMAND names; hide is split instead.
     const list = intent === "hide" ? [...names] : [...names].slice(0, MAX_NAMES_PER_COMMAND);
     const preview = list.slice(0, 3).join(", ");
@@ -71,7 +79,11 @@ export function planFromGroups(
     // isolated (hundreds of faded layers would wash it out); any other structure fades its surroundings.
     const isolating = intent === "focus" && solid === true;
     const verb: Intent = isolating ? "isolate" : intent;
-    if (intent === "focus" && !isolating) commands.push(...namedCommands("fade_others", list));
+    // A paired structure asked on both sides is isolated first (faded layers would clutter it), then framed.
+    const isolatingPair = intent === "focus" && !isolating && paired === true;
+    if (intent === "focus" && !isolating) {
+      commands.push(...namedCommands(isolatingPair ? "isolate" : "fade_others", list));
+    }
     const own = namedCommands(verb, list);
     primary ??= own[0] ?? null;
     commands.push(...own);
@@ -138,22 +150,32 @@ export function expandToGroups(commands: readonly SceneCommand[], groups: GroupR
   });
 }
 
+/** The exact raw names of a phrase naming a paired structure on both sides; [] for anything else. */
+function exactPairedNames(phrase: QueryPhrase, catalog: Catalog): string[] {
+  const names = catalog.resolveExactEntity(phrase, MAX_NAMES_PER_PHRASE).map((item) => item.name);
+  return coversBothSides(names) ? names : [];
+}
+
 /**
  * Makes the groups a request wants to see really visible. The model (like the fallback) shows a structure
  * with `fade_others` + `focus`, which leaves the whole body as translucent layers over it; for a request whose
  * verb is a plain "show / focus" on resolved anatomical groups, the `fade_others` that selects those groups
  * becomes an `isolate` (which frames them as well, so the `focus` of the same names is dropped). An explicit
- * "fade everything except ..." request, and commands on anything but resolved groups, are left alone.
+ * "fade everything except ..." request, and commands on anything but resolved groups (or, with a `catalog`,
+ * exact paired structures asked on both sides), are left alone.
  */
 export function solidifyFocus(
   commands: readonly SceneCommand[],
   analysis: QueryAnalysis,
   groups: GroupResolution,
+  catalog?: Catalog,
 ): SceneCommand[] {
   const solid = new Set<string>();
   analysis.phrases.forEach((phrase, index) => {
     if ((phrase.intent ?? analysis.intent) !== "focus") return;
-    for (const name of groups.phrases[index]?.names ?? []) solid.add(name);
+    const grouped = groups.phrases[index]?.names;
+    const paired = grouped === undefined && catalog !== undefined ? exactPairedNames(phrase, catalog) : [];
+    for (const name of grouped ?? paired) solid.add(name);
   });
   if (solid.size === 0) return [...commands];
   const converted: SceneCommand[] = commands.map((command) =>
