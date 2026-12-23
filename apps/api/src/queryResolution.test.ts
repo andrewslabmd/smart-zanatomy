@@ -222,3 +222,156 @@ describe("extractTerms", () => {
     expect(extractTerms("pulmón")).toEqual(["pulmon"]);
   });
 });
+
+describe("long compound words that merely begin with a glossary stem", () => {
+  const compoundNames = [
+    "Sternocleidomastoid.l",
+    "Sternocleidomastoid.r",
+    "Body of sternum",
+    "Manubrium of sternum",
+    "Cerebrospinal fluid.s",
+    "Cerebrum.s",
+    "Sternum.s",
+  ];
+  const compoundCatalog = new Catalog(compoundNames.map((name, meshIndex): CatalogItem => ({ name, meshIndex, parentName: null })));
+  const compoundPlan = (message: string) => planDeterministicCommand(analyseQuery(message), compoundCatalog);
+
+  it("does not translate a short glossary stem inside a long compound word", () => {
+    const [phrase] = analyseQuery("show the sternocleidomastoid").phrases;
+    expect(phrase?.concepts[0]).not.toContain("sternum");
+    const [inflected] = analyseQuery("muestra el esternon").phrases;
+    expect(inflected?.concepts[0]).toContain("sternum");
+    const [plural] = analyseQuery("muestra los pulmones").phrases;
+    expect(plural?.concepts[0]).toContain("lung");
+  });
+
+  it.each([
+    ["show the left sternocleidomastoid", ["Sternocleidomastoid.l"]],
+    ["show the right sternocleidomastoid", ["Sternocleidomastoid.r"]],
+    ["show the left sternocleidomastiod", ["Sternocleidomastoid.l"]],
+    ["show the right sternocleidomastoyd", ["Sternocleidomastoid.r"]],
+    ["show the sternocleidomastiod", ["Sternocleidomastoid.l", "Sternocleidomastoid.r"]],
+    ["show the sternum", ["Sternum.s"]],
+  ])("resolves %s to the exact raw names", (message, names) => {
+    expect(compoundPlan(message)?.command).toEqual({ type: "focus", names });
+  });
+
+  it("does not offer the sternum names for a misspelled compound word", () => {
+    const names = gatherCandidates("show the left sternocleidomastiod", compoundCatalog).map((item) => item.name);
+    expect(names[0]).toBe("Sternocleidomastoid.l");
+    expect(names).not.toContain("Body of sternum");
+    expect(names).not.toContain("Manubrium of sternum");
+    for (const name of names) expect(compoundCatalog.names.has(name)).toBe(true);
+  });
+});
+
+describe("misspelled, phonetic and foreign requests", () => {
+  const typoNames = [
+    "Gastrocnemius.l",
+    "Gastrocnemius.r",
+    "Lateral head of gastrocnemius.r",
+    "Pituitary gland.s",
+    "Brachial plexus.l",
+    "Brachial plexus.r",
+    "Brachialis.r",
+    "Hippocampus.l",
+    "Hippocampus.r",
+    "Patella.l",
+    "Patella.r",
+    "Femur.l",
+    "Femur.r",
+    "Cerebellum.s",
+    "Liver.s",
+    "Descending part of trapezius muscle.l",
+    "Descending part of trapezius muscle.r",
+  ];
+  const typoCatalog = new Catalog(typoNames.map((name, meshIndex): CatalogItem => ({ name, meshIndex, parentName: null })));
+  const typoPlan = (message: string) => planDeterministicCommand(analyseQuery(message), typoCatalog);
+
+  it.each([
+    ["isolate the gastrocnemeus", "isolate", ["Gastrocnemius.l", "Gastrocnemius.r"]],
+    ["focus on the pitutary gland", "focus", ["Pituitary gland.s"]],
+    ["show the brakial plexis on the right", "focus", ["Brachial plexus.r"]],
+    ["aisla la rotula isquierda", "isolate", ["Patella.l"]],
+    ["isolate the hipocampus", "isolate", ["Hippocampus.l", "Hippocampus.r"]],
+    ["focus on the cerebelum", "focus", ["Cerebellum.s"]],
+    ["hide the lyver", "hide", ["Liver.s"]],
+    ["aisla el femur izqiuerdo", "isolate", ["Femur.l"]],
+    ["muestra la rotula derecha", "focus", ["Patella.r"]],
+  ])("resolves %s", (message, type, names) => {
+    expect(typoPlan(message)?.command).toEqual({ type, names });
+  });
+
+  it("builds a fade_others command for a fade-everything-except request, whatever the spelling", () => {
+    expect(typoPlan("fade everything except the hipocampus")?.command).toEqual({
+      type: "fade_others",
+      names: ["Hippocampus.l", "Hippocampus.r"],
+    });
+    expect(typoPlan("fade everything except the right femur")?.command).toEqual({ type: "fade_others", names: ["Femur.r"] });
+    expect(typoPlan("atenua todo excepto el hipocampo izquierdo")?.command).toEqual({
+      type: "fade_others",
+      names: ["Hippocampus.l"],
+    });
+  });
+
+  it("still leaves other exclusions to the model, and does not guess unrelated words", () => {
+    expect(detectIntent(tokenize("hide everything except the heart"))).toBeNull();
+    expect(typoPlan("show everything except the liver")).toBeNull();
+    expect(typoPlan("focus on the quadriceps")).toBeNull();
+    expect(typoPlan("focus on the zzzzzzzz")).toBeNull();
+  });
+
+  it("reads misspelled laterality words", () => {
+    const [phrase] = analyseQuery("aisla la rotula isquierda").phrases;
+    expect(phrase?.side).toBe("l");
+    expect(analyseQuery("show the femur derecga").phrases[0]?.side).toBe("r");
+    expect(analyseQuery("show the lung").phrases[0]?.side).toBeNull();
+  });
+
+  it.each([
+    "show both femurs",
+    "show both femurs please",
+    "focus on both sides of the femur",
+    "muestra ambos fémures",
+    "muestra el fémur de ambos lados",
+    "zeige beide femur",
+    "show the bilateral femur",
+    "show the left and right femur",
+    "show the left femur and the right femur",
+    "show both feemurs",
+  ])("returns the left and the right name for a both-sides request: %s", (message) => {
+    expect(plan(message)?.command).toEqual({ type: "focus", names: ["Femur.l", "Femur.r"] });
+  });
+
+  it("does not turn a both-sides word into a concept or a side filter", () => {
+    const [phrase] = analyseQuery("show both femurs").phrases;
+    expect(phrase?.side).toBeNull();
+    expect(phrase?.concepts).toHaveLength(1);
+    expect(analyseQuery("show the left and right femur").phrases.map((p) => p.side)).toEqual([null]);
+    expect(analyseQuery("show the left femur and the right heart").phrases.map((p) => p.side)).toEqual(["l", "r"]);
+    expect(analyseQuery("show the left femur").phrases[0]?.side).toBe("l");
+  });
+
+  it("combines a both-sides word with a misspelled structure", () => {
+    const both = ["Descending part of trapezius muscle.l", "Descending part of trapezius muscle.r"];
+    expect(typoPlan("show both trapezious muscles")?.command).toEqual({ type: "focus", names: both });
+    expect(typoPlan("isolate the right trapezious muscle")?.command).toEqual({
+      type: "isolate",
+      names: ["Descending part of trapezius muscle.r"],
+    });
+  });
+
+  it("offers the corrected names as prompt candidates, always exact raw names", () => {
+    const names = gatherCandidates("show the brakial plexis on the right", typoCatalog).map((item) => item.name);
+    expect(names[0]).toBe("Brachial plexus.r");
+    for (const name of names) expect(typoCatalog.names.has(name)).toBe(true);
+  });
+
+  it("falls back to the catalog when the model emits nothing for a misspelled request", async () => {
+    const empty: ClaudeRunner = () => Promise.resolve(JSON.stringify({ reply: "No match.", commands: [] }));
+    const outcome = await handleChat({ message: "focus on the pitutary gland" }, typoCatalog, empty);
+    expect(outcome.body.commands).toEqual([{ type: "focus", names: ["Pituitary gland.s"] }]);
+    const faded = await handleChat({ message: "fade everything except the hipocampus" }, typoCatalog, empty);
+    expect(faded.body.commands).toEqual([{ type: "fade_others", names: ["Hippocampus.l", "Hippocampus.r"] }]);
+  });
+});

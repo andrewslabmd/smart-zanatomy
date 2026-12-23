@@ -70,6 +70,22 @@ interface Stems {
 const LEFT: Stems = { exact: ["left", "links", "gauche", "esquerda", "esquerdo", "sinistra", "sinistro"], prefixes: ["izquierd", "linke", "esquerd", "sinistr"] };
 const RIGHT: Stems = { exact: ["right", "rechts", "droit", "droite", "destra", "destro"], prefixes: ["derech", "rechte", "direit"] };
 
+/**
+ * Words that ask for both sides of a paired structure ("both ...", "bilateral"). They carry no anatomical
+ * meaning and mean "no laterality filter": the phrase then resolves to the left and the right names.
+ */
+const BILATERAL: Stems = {
+  exact: [
+    "both", "ambos", "ambas", "ambo", "ambi", "entrambi", "entrambe", "beide", "beiden", "deux", "each", "either",
+  ],
+  prefixes: ["bilater", "beidseit", "ambilater"],
+};
+
+/** Words that only name a side ("both sides", "ambos lados") and so are not part of the structure's name. */
+const SIDE_NOUNS = new Set([
+  "side", "sides", "lado", "lados", "lato", "lati", "seite", "seiten", "laterality",
+]);
+
 function matchesStems(token: string, stems: Stems): boolean {
   return (stems.exact?.includes(token) ?? false) || (stems.prefixes ?? []).some((prefix) => token.startsWith(prefix));
 }
@@ -77,6 +93,82 @@ function matchesStems(token: string, stems: Stems): boolean {
 export function sideOfToken(token: string): Side | null {
   if (matchesStems(token, LEFT)) return "l";
   if (matchesStems(token, RIGHT)) return "r";
+  return null;
+}
+
+/**
+ * Collapses spelling variants that sound alike (ph/f, ch/c/k/qu, c/s/z, y/i, silent h, doubled letters,
+ * ae/oe) so a phonetic misspelling and the correct word share one key.
+ */
+export function phoneticKey(word: string): string {
+  return normalizeText(word)
+    .replace(/[^a-z0-9]/g, "")
+    .replace(/ph/g, "f")
+    .replace(/ch/g, "k")
+    .replace(/qu/g, "k")
+    .replace(/ck/g, "k")
+    .replace(/[ao]e/g, "e")
+    .replace(/c(?=[eiy])/g, "s")
+    .replace(/c/g, "k")
+    .replace(/z/g, "s")
+    .replace(/y/g, "i")
+    .replace(/h/g, "")
+    .replace(/(.)\1+/g, "$1");
+}
+
+/** Optimal-string-alignment distance: insertions, deletions, substitutions and adjacent transpositions. */
+export function editDistance(a: string, b: string): number {
+  const rows: number[][] = [];
+  for (let i = 0; i <= a.length; i += 1) {
+    rows.push(new Array<number>(b.length + 1).fill(0));
+    (rows[i] as number[])[0] = i;
+  }
+  for (let j = 0; j <= b.length; j += 1) (rows[0] as number[])[j] = j;
+  for (let i = 1; i <= a.length; i += 1) {
+    const row = rows[i] as number[];
+    const previous = rows[i - 1] as number[];
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let value = Math.min((previous[j] as number) + 1, (row[j - 1] as number) + 1, (previous[j - 1] as number) + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        value = Math.min(value, ((rows[i - 2] as number[])[j - 2] as number) + 1);
+      }
+      row[j] = value;
+    }
+  }
+  return (rows[a.length] as number[])[b.length] as number;
+}
+
+/** How many edits a misspelling of this length may contain and still be read as the intended word. */
+export function typoBudget(length: number): number {
+  if (length < 5) return 0;
+  return length <= 7 ? 1 : 2;
+}
+
+/**
+ * Distance between a typed word and a target word, both as phonetic keys. A typed word that is a
+ * (misspelled) beginning of the target counts as one edit more than its prefix distance.
+ */
+export function typoDistance(typedKey: string, targetKey: string): number {
+  let best = editDistance(typedKey, targetKey);
+  if (typedKey.length >= 6 && targetKey.length > typedKey.length + 1) {
+    best = Math.min(best, editDistance(typedKey, targetKey.slice(0, typedKey.length)) + 1);
+  }
+  return best;
+}
+
+/** A laterality word with a spelling mistake ("isquierda", "derceha"); only for words of six+ letters. */
+export function fuzzySideOfToken(token: string): Side | null {
+  if (token.length < 6 || !/^[a-z]+$/.test(token)) return null;
+  for (const [side, stems] of [["l", LEFT], ["r", RIGHT]] as const) {
+    const targets = [...(stems.prefixes ?? []), ...(stems.exact ?? [])].filter((stem) => stem.length >= 6);
+    for (const target of targets) {
+      const isPrefix = stems.prefixes?.includes(target) ?? false;
+      const typed = isPrefix ? token.slice(0, target.length) : token;
+      if (typed.length < target.length - 1) continue;
+      if (editDistance(typed, target) <= 1 || editDistance(phoneticKey(typed), phoneticKey(target)) <= 1) return side;
+    }
+  }
   return null;
 }
 
@@ -119,9 +211,15 @@ const INTENT_VERBS: readonly { intent: Intent; stems: Stems }[] = [
   },
 ];
 
-/** Detects the command verb. An exclusion ("everything except ...") is left to the language model. */
+/**
+ * Detects the command verb. "Fade everything except X" is the one exclusion with a single reading
+ * (keep X opaque, fade the rest); any other exclusion is left to the language model.
+ */
 export function detectIntent(tokens: readonly string[]): Intent | null {
-  if (tokens.some((token) => EXCEPT_WORDS.has(token))) return null;
+  if (tokens.some((token) => EXCEPT_WORDS.has(token))) {
+    const fades = INTENT_VERBS.find(({ intent }) => intent === "fade_others");
+    return fades !== undefined && tokens.some((token) => matchesStems(token, fades.stems)) ? "fade_others" : null;
+  }
   for (const { intent, stems } of INTENT_VERBS) {
     if (tokens.some((token) => matchesStems(token, stems))) return intent;
   }
@@ -160,6 +258,7 @@ const GLOSSARY: readonly { stems: readonly string[]; en: readonly string[] }[] =
   { stems: ["esternon", "sterno", "brustbein"], en: ["sternum"] },
   { stems: ["femur", "fémur"], en: ["femur"] },
   { stems: ["humero", "humerus"], en: ["humerus"] },
+  { stems: ["rotula", "rotule", "rotola", "kniescheibe"], en: ["patella"] },
   { stems: ["rodilla", "genou", "ginocchio", "joelho", "knie"], en: ["knee", "patell"] },
   { stems: ["hombro", "epaule", "spalla", "ombro", "schulter"], en: ["shoulder", "scapul", "glenohumeral"] },
   { stems: ["codo", "coude", "gomito", "cotovelo", "ellbogen"], en: ["elbow"] },
@@ -239,24 +338,67 @@ export function wordVariants(word: string): string[] {
   return [...variants].filter((variant) => variant === word || variant.length >= 4);
 }
 
+/**
+ * A glossary stem stands for the word it begins (an inflection such as a plural or gender ending). It
+ * must make up at least half of the typed word: a short stem opening a long compound word is a
+ * different word (a compound term merely starting with a stem) and must not be translated.
+ */
+function stemCoversWord(stem: string, word: string): boolean {
+  return stem.length * 2 >= word.length;
+}
+
 function conceptFor(token: string): string[] {
   const alternatives = new Set<string>(wordVariants(token));
   for (const { stems, en } of NORMALIZED_GLOSSARY) {
-    if (stems.some((stem) => (stem.length <= 3 ? token === stem : token.startsWith(stem)))) {
+    if (stems.some((stem) => (stem.length <= 3 ? token === stem : token.startsWith(stem) && stemCoversWord(stem, token)))) {
       for (const word of en) alternatives.add(word);
     }
   }
   return [...alternatives];
 }
 
-function analysePhrase(tokens: readonly string[]): QueryPhrase | null {
-  let side: Side | null = null;
+/**
+ * English words for a foreign anatomical word that was misspelled (no exact glossary stem fits).
+ * Only used once the exact reading found nothing in the catalog.
+ */
+export function fuzzyGlossaryWords(token: string): string[] {
+  if (token.length < 5 || !/^[a-z]+$/.test(token)) return [];
+  const typed = phoneticKey(token);
+  const words = new Set<string>();
+  for (const { stems, en } of NORMALIZED_GLOSSARY) {
+    for (const stem of stems) {
+      if (stem.length < 5 || !/^[a-z]+$/.test(stem)) continue;
+      const key = phoneticKey(stem);
+      if (!stemCoversWord(key, typed)) continue;
+      const budget = typoBudget(Math.min(typed.length, key.length));
+      if (budget > 0 && editDistance(typed.slice(0, key.length), key) <= budget) {
+        for (const word of en) words.add(word);
+      }
+    }
+  }
+  return [...words];
+}
+
+interface AnalysedPhrase extends QueryPhrase {
+  /** Every laterality word met in the phrase (kept even when the phrase has no concept of its own). */
+  sides: ReadonlySet<Side>;
+  bilateral: boolean;
+}
+
+function analysePhrase(tokens: readonly string[]): AnalysedPhrase {
+  const sides = new Set<Side>();
+  let bilateral = false;
   const concepts: string[][] = [];
   const seen = new Set<string>();
   for (const token of tokens) {
-    const tokenSide = sideOfToken(token);
+    if (matchesStems(token, BILATERAL)) {
+      bilateral = true;
+      continue;
+    }
+    if (SIDE_NOUNS.has(token)) continue;
+    const tokenSide = sideOfToken(token) ?? (STOP_WORDS.has(token) || matchesAny(token) ? null : fuzzySideOfToken(token));
     if (tokenSide !== null) {
-      side = tokenSide;
+      sides.add(tokenSide);
       continue;
     }
     if (STOP_WORDS.has(token) || (token.length < 3 && !/\d/.test(token))) continue;
@@ -265,7 +407,9 @@ function analysePhrase(tokens: readonly string[]): QueryPhrase | null {
     seen.add(token);
     concepts.push(conceptFor(token));
   }
-  return concepts.length === 0 ? null : { side, concepts };
+  // Both sides named (or asked for) means no side filter at all.
+  const only = sides.size === 1 && !bilateral ? [...sides][0] : undefined;
+  return { side: only ?? null, concepts, sides, bilateral };
 }
 
 /** Verb tokens carry no anatomical meaning. */
@@ -291,12 +435,35 @@ function splitPhrases(message: string): string[][] {
   return phrases;
 }
 
+/** For a fade-except request only what follows the exclusion word is kept opaque. */
+function entityText(message: string, intent: Intent | null): string {
+  if (intent !== "fade_others") return message;
+  const normalized = normalizeText(message);
+  const words = [...EXCEPT_WORDS].join("|");
+  const match = new RegExp(`(?:^|[^a-z0-9])(?:${words})(?![a-z0-9])`).exec(normalized);
+  return match === null ? message : normalized.slice(match.index + match[0].length);
+}
+
 export function analyseQuery(message: string): QueryAnalysis {
   const intent = detectIntent(tokenize(message));
   const phrases: QueryPhrase[] = [];
-  for (const tokens of splitPhrases(message)) {
+  // Sides named in a phrase without any structure ("left and right femur") belong to the next structure.
+  const pending = new Set<Side>();
+  let pendingBilateral = false;
+  for (const tokens of splitPhrases(entityText(message, intent))) {
     const phrase = analysePhrase(tokens);
-    if (phrase !== null) phrases.push(phrase);
+    if (phrase.concepts.length === 0) {
+      for (const side of phrase.sides) pending.add(side);
+      pendingBilateral ||= phrase.bilateral;
+      continue;
+    }
+    const sides = new Set<Side>([...phrase.sides, ...pending]);
+    const bilateral = phrase.bilateral || pendingBilateral;
+    pending.clear();
+    pendingBilateral = false;
+    // A side that was only said before a structure applies when it is the only one; two sides cancel out.
+    const side = sides.size === 1 && !bilateral ? ([...sides][0] ?? null) : null;
+    phrases.push({ side, concepts: phrase.concepts });
   }
   return { intent, phrases };
 }

@@ -1,6 +1,16 @@
 import { open } from "node:fs/promises";
 import { z } from "zod";
-import { normalizeText, type QueryPhrase, type Side } from "./queryAnalysis.js";
+import {
+  fuzzyGlossaryWords,
+  normalizeText,
+  phoneticKey,
+  typoBudget,
+  typoDistance,
+  type QueryPhrase,
+  type Side,
+} from "./queryAnalysis.js";
+
+const MAX_TYPO_CORRECTIONS = 12;
 
 const GLB_MAGIC = 0x46546c67; // "glTF"
 const GLB_VERSION = 2;
@@ -161,9 +171,57 @@ export class Catalog {
   readonly names: ReadonlySet<string>;
   private readonly indexed: readonly IndexedItem[];
 
+  private vocabularyCache: { word: string; key: string }[] | null = null;
+
   constructor(readonly items: readonly CatalogItem[]) {
     this.names = new Set(items.map((item) => item.name));
     this.indexed = items.map(indexName);
+  }
+
+  /** Every distinct accent-free word that occurs in a raw name, with its phonetic key. */
+  private get vocabulary(): { word: string; key: string }[] {
+    if (this.vocabularyCache === null) {
+      const words = new Set<string>();
+      for (const entry of this.indexed) for (const word of entry.words) words.add(word);
+      this.vocabularyCache = [...words].map((word) => ({ word, key: phoneticKey(word) }));
+    }
+    return this.vocabularyCache;
+  }
+
+  /**
+   * A concept whose words occur nowhere in the catalog is read as a misspelling (phonetic or a few
+   * typed edits) of the closest catalog words; its alternatives then also list those real words.
+   * Concepts that already match something are left alone.
+   */
+  private correctConcept(concept: readonly string[]): string[] {
+    const typed = concept[0];
+    if (typed === undefined || typed.length < 5 || !/^[a-z]+$/.test(typed)) return [...concept];
+    const vocabulary = this.vocabulary;
+    if (vocabulary.some(({ word }) => conceptMatches([word], concept))) return [...concept];
+
+    const typedKey = phoneticKey(typed);
+    const budget = typoBudget(typedKey.length);
+    let best = budget + 1;
+    let closest: string[] = [];
+    if (budget > 0) {
+      for (const { word, key } of vocabulary) {
+        if (word.length < 4 || NAME_FILLER.has(word)) continue;
+        const distance = Math.min(typoDistance(typedKey, key), typoDistance(typed, word));
+        if (distance > best) continue;
+        if (distance < best) {
+          best = distance;
+          closest = [];
+        }
+        closest.push(word);
+      }
+    }
+    const alternatives = new Set<string>([...concept, ...closest.slice(0, MAX_TYPO_CORRECTIONS)]);
+    for (const word of fuzzyGlossaryWords(typed)) alternatives.add(word);
+    return [...alternatives];
+  }
+
+  private correctPhrase(phrase: QueryPhrase): QueryPhrase {
+    return { side: phrase.side, concepts: phrase.concepts.map((concept) => this.correctConcept(concept)) };
   }
 
   get size(): number {
@@ -196,7 +254,8 @@ export class Catalog {
    * Scores every raw name against one entity phrase (concepts + laterality). Names of the opposite
    * side are excluded. Best first: more concepts, explicit side, fewer unexplained words, shorter name.
    */
-  matchPhrase(phrase: QueryPhrase): PhraseHit[] {
+  matchPhrase(typedPhrase: QueryPhrase): PhraseHit[] {
+    const phrase = this.correctPhrase(typedPhrase);
     const hits: PhraseHit[] = [];
     for (const entry of this.indexed) {
       if (phrase.side !== null && entry.side !== null && entry.side !== phrase.side) continue;
