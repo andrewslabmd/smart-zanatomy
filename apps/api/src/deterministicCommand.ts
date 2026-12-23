@@ -1,12 +1,12 @@
-import { hasNames, type SceneCommand } from "./commands.js";
+import { hasNames, MAX_NAMES_PER_COMMAND, namedCommands, type SceneCommand } from "./commands.js";
 import type { Catalog } from "./glbCatalog.js";
 import { resolveAliasItems } from "./knowledge/aliasResolver.js";
 import type { AliasIndex } from "./knowledge/aliasIndex.js";
+import type { GroupResolution } from "./knowledge/groupResolver.js";
 import type { Intent, QueryAnalysis } from "./queryAnalysis.js";
 
 /** A phrase that would select more raw names than this is too generic to act on without the model. */
 export const MAX_NAMES_PER_PHRASE = 60;
-const MAX_NAMES_PER_COMMAND = 500;
 
 export interface DeterministicPlan {
   /** The first command the request itself asked for (the only one for a single-verb request). */
@@ -26,44 +26,57 @@ const VERB_TEXT: Record<Intent, string> = {
 /**
  * Safety net used when the language model produced no usable named command: if the request has a clear
  * command verb and its entities resolve to catalog names, build the command from the catalog itself.
- * Every returned name is an exact raw catalog name.
+ * Every returned name is an exact raw catalog name. A phrase that designates anatomical groups (see
+ * `resolveGroups`) acts on every member of them; any other phrase on the catalog names it designates.
  */
-export function planDeterministicCommand(analysis: QueryAnalysis, catalog: Catalog): DeterministicPlan | null {
+export function planDeterministicCommand(
+  analysis: QueryAnalysis,
+  catalog: Catalog,
+  groups?: GroupResolution,
+): DeterministicPlan | null {
   if (analysis.intent === null) return null;
   // Every phrase is acted on with the verb of its own clause ("isolate X, then zoom on Y"); consecutive
   // phrases that share a verb make one command.
-  const groups: { intent: Intent; names: Set<string> }[] = [];
-  for (const phrase of analysis.phrases) {
+  const runs: { intent: Intent; names: Set<string>; solid: boolean }[] = [];
+  analysis.phrases.forEach((phrase, index) => {
     const intent = phrase.intent ?? analysis.intent;
-    const items = catalog.resolvePhrase(phrase, MAX_NAMES_PER_PHRASE);
-    if (items.length === 0) continue;
-    let group = groups[groups.length - 1];
-    if (group === undefined || group.intent !== intent) {
-      group = { intent, names: new Set<string>() };
-      groups.push(group);
+    const grouped = groups?.phrases[index]?.names;
+    const names = grouped ?? catalog.resolvePhrase(phrase, MAX_NAMES_PER_PHRASE).map((item) => item.name);
+    if (intent === null || names.length === 0) return;
+    let run = runs[runs.length - 1];
+    if (run === undefined || run.intent !== intent) {
+      run = { intent, names: new Set<string>(), solid: true };
+      runs.push(run);
     }
-    for (const item of items) group.names.add(item.name);
-  }
-  return planFromGroups(groups);
+    run.solid &&= grouped !== undefined;
+    for (const name of names) run.names.add(name);
+  });
+  return planFromGroups(runs);
 }
 
 /** Builds the plan of command groups (one verb, its raw names): the shape shared by every resolver layer. */
-export function planFromGroups(groups: readonly { intent: Intent; names: ReadonlySet<string> }[]): DeterministicPlan | null {
+export function planFromGroups(
+  groups: readonly { intent: Intent; names: ReadonlySet<string>; solid?: boolean }[],
+): DeterministicPlan | null {
   if (groups.length === 0) return null;
   const commands: SceneCommand[] = [];
   let primary: SceneCommand | null = null;
   const sentences: string[] = [];
-  for (const { intent, names } of groups) {
-    const list = [...names].slice(0, MAX_NAMES_PER_COMMAND);
+  for (const { intent, names, solid } of groups) {
+    // Commands that replace the selection carry at most MAX_NAMES_PER_COMMAND names; hide is split instead.
+    const list = intent === "hide" ? [...names] : [...names].slice(0, MAX_NAMES_PER_COMMAND);
     const preview = list.slice(0, 3).join(", ");
     const more = list.length > 3 ? ` and ${list.length - 3} more` : "";
-    // Showing a deep structure must not leave it hidden behind opaque outer tissue: fade the surroundings.
-    if (intent === "focus") commands.push({ type: "fade_others", names: list });
-    const command: SceneCommand = { type: intent, names: list };
-    primary ??= command;
-    commands.push(command);
+    // Showing a deep structure must not leave it hidden behind outer tissue. A whole anatomical group is
+    // isolated (hundreds of faded layers would wash it out); any other structure fades its surroundings.
+    const isolating = intent === "focus" && solid === true;
+    const verb: Intent = isolating ? "isolate" : intent;
+    if (intent === "focus" && !isolating) commands.push(...namedCommands("fade_others", list));
+    const own = namedCommands(verb, list);
+    primary ??= own[0] ?? null;
+    commands.push(...own);
     sentences.push(
-      `${VERB_TEXT[intent]} ${list.length} matching structure${list.length === 1 ? "" : "s"}: ${preview}${more}.`,
+      `${VERB_TEXT[verb]} ${list.length} matching structure${list.length === 1 ? "" : "s"}: ${preview}${more}.`,
     );
   }
   return { command: primary ?? (commands[0] as SceneCommand), commands, reply: sentences.join(" ") };
@@ -72,15 +85,17 @@ export function planFromGroups(groups: readonly { intent: Intent; names: Readonl
 /**
  * The raw names the request designates when every entity in it is understood: each phrase is exactly the
  * name of some catalog structure. Null when any phrase is unresolved or merely occurs inside longer names
- * (the request is only partly understood, so nothing can be ruled out) or when it names no entity.
+ * (the request is only partly understood, so nothing can be ruled out) or when it names no entity. A phrase
+ * that designates anatomical groups is exactly the names of those groups.
  */
-export function groundedNames(analysis: QueryAnalysis, catalog: Catalog): Set<string> | null {
+export function groundedNames(analysis: QueryAnalysis, catalog: Catalog, groups?: GroupResolution): Set<string> | null {
   if (analysis.phrases.length === 0) return null;
   const names = new Set<string>();
-  for (const phrase of analysis.phrases) {
-    const items = catalog.resolveExactEntity(phrase, MAX_NAMES_PER_PHRASE);
-    if (items.length === 0) return null;
-    for (const item of items) names.add(item.name);
+  for (const [index, phrase] of analysis.phrases.entries()) {
+    const phraseNames =
+      groups?.phrases[index]?.names ?? catalog.resolveExactEntity(phrase, MAX_NAMES_PER_PHRASE).map((item) => item.name);
+    if (phraseNames.length === 0) return null;
+    for (const name of phraseNames) names.add(name);
   }
   return names;
 }
@@ -103,6 +118,54 @@ export function restrictToGrounded(commands: readonly SceneCommand[], grounded: 
     if (names.length > 0) kept.push({ ...command, names });
   }
   return kept;
+}
+
+/**
+ * Completes the commands of the model to whole anatomical groups: a command naming any member of a group
+ * resolved for the request carries every member of it (the model may have copied only some). Commands that
+ * touch no resolved group, and commands without names, are left alone. Names are only ever added from groups.
+ */
+export function expandToGroups(commands: readonly SceneCommand[], groups: GroupResolution): SceneCommand[] {
+  const lists = groups.phrases.flatMap((entry) => (entry === null ? [] : [entry.names]));
+  return commands.flatMap((command): SceneCommand[] => {
+    if (!hasNames(command)) return [command];
+    const own = new Set(command.names);
+    const names = new Set(command.names);
+    for (const list of lists) {
+      if (list.some((name) => own.has(name))) for (const name of list) names.add(name);
+    }
+    return names.size === own.size ? [command] : namedCommands(command.type, [...names]);
+  });
+}
+
+/**
+ * Makes the groups a request wants to see really visible. The model (like the fallback) shows a structure
+ * with `fade_others` + `focus`, which leaves the whole body as translucent layers over it; for a request whose
+ * verb is a plain "show / focus" on resolved anatomical groups, the `fade_others` that selects those groups
+ * becomes an `isolate` (which frames them as well, so the `focus` of the same names is dropped). An explicit
+ * "fade everything except ..." request, and commands on anything but resolved groups, are left alone.
+ */
+export function solidifyFocus(
+  commands: readonly SceneCommand[],
+  analysis: QueryAnalysis,
+  groups: GroupResolution,
+): SceneCommand[] {
+  const solid = new Set<string>();
+  analysis.phrases.forEach((phrase, index) => {
+    if ((phrase.intent ?? analysis.intent) !== "focus") return;
+    for (const name of groups.phrases[index]?.names ?? []) solid.add(name);
+  });
+  if (solid.size === 0) return [...commands];
+  const converted: SceneCommand[] = commands.map((command) =>
+    command.type === "fade_others" && command.names.some((name) => solid.has(name))
+      ? { type: "isolate", names: command.names }
+      : command,
+  );
+  const isolated = new Set(converted.flatMap((command) => (command.type === "isolate" ? command.names : [])));
+  return converted.filter(
+    (command, index) =>
+      !(command.type === "focus" && commands[index - 1]?.type === "fade_others" && command.names.every((name) => isolated.has(name))),
+  );
 }
 
 /**

@@ -20,3 +20,19 @@ export const GROUP_SYNONYMS: readonly GroupSynonym[] = [
   { terms: ["skull"], targets: ["Cranium"] },
   { terms: ["spine", "backbone", "spinal column"], targets: ["Vertebral column"] },
 ];
+
+/**
+ * Groups that Z-Anatomy files elsewhere in its hierarchy but that anatomically are parts of another group:
+ * viewing the whole means viewing them too. Like the synonyms, `parts` name groups of the generated index.
+ */
+export interface GroupParts {
+  /** Name of the whole, a group of data/knowledge/groups.json. */
+  group: string;
+  /** Names of groups of the same data whose members belong to the whole. */
+  parts: readonly string[];
+}
+
+export const GROUP_PARTS: readonly GroupParts[] = [
+  // The coronary arteries and cardiac veins are filed under the cardiovascular system, not under the heart.
+  { group: "Heart", parts: ["Cardiac vessels"] },
+];

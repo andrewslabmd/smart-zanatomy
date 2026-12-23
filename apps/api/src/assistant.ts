@@ -12,11 +12,20 @@ import {
   type ChatResponse,
   type SceneCommand,
 } from "./commands.js";
-import { groundedNames, planAliasCommand, planDeterministicCommand, restrictToGrounded } from "./deterministicCommand.js";
+import {
+  expandToGroups,
+  groundedNames,
+  planAliasCommand,
+  planDeterministicCommand,
+  restrictToGrounded,
+  solidifyFocus,
+} from "./deterministicCommand.js";
 import type { Catalog, CatalogItem } from "./glbCatalog.js";
-import { loadAliasIndex } from "./knowledge/aliasIndex.js";
+import { loadAliasIndex, type AliasIndex } from "./knowledge/aliasIndex.js";
 import { resolveAliasItems } from "./knowledge/aliasResolver.js";
-import { analyseQuery, isNonEntityWord, normalizeText } from "./queryAnalysis.js";
+import { loadGroupIndex, type GroupIndex } from "./knowledge/groupIndex.js";
+import { resolveGroups, type GroupResolution, type ResolvedGroup } from "./knowledge/groupResolver.js";
+import { analyseQuery, isNonEntityWord, normalizeText, type QueryAnalysis } from "./queryAnalysis.js";
 
 /** Sends a prompt to the model over stdin and resolves with the model's text answer. */
 export type ClaudeRunner = (prompt: string) => Promise<string>;
@@ -33,7 +42,30 @@ export const CLAUDE_ARGS = [
 ] as const;
 const CLAUDE_TIMEOUT_MS = 120_000;
 const MAX_CLI_OUTPUT_BYTES = 4 * 1024 * 1024;
+/** Budget of the loose (non-group) candidate layers. Resolved groups are never truncated by it. */
 const MAX_CANDIDATES = 80;
+/** A resolved group with more names than this is listed in the prompt by a sample; the server completes it. */
+export const MAX_PROMPT_GROUP_NAMES = 600;
+const PROMPT_GROUP_SAMPLE = 40;
+
+/** The generated knowledge the resolver layers read (the alias index and the group index). */
+export interface Knowledge {
+  aliases: AliasIndex;
+  groups: GroupIndex;
+}
+
+export function defaultKnowledge(): Knowledge {
+  return { aliases: loadAliasIndex(), groups: loadGroupIndex() };
+}
+
+/** Group layer of a request: every phrase read as the anatomical groups it designates, all member names. */
+export function resolveRequestGroups(
+  analysis: QueryAnalysis,
+  catalog: Catalog,
+  knowledge: Knowledge = defaultKnowledge(),
+): GroupResolution {
+  return resolveGroups(analysis, catalog, knowledge.groups, knowledge.aliases);
+}
 
 const STOP_WORDS = new Set([
   "the", "and", "for", "with", "show", "hide", "isolate", "focus", "fade", "everything", "except", "all",
@@ -54,7 +86,26 @@ export function extractTerms(message: string): string[] {
   return [...terms];
 }
 
-export function buildPrompt(request: ChatRequest, candidateNames: readonly string[]): string {
+/** The resolved groups as the prompt lists them: every member name, or a sample when the group is huge. */
+export function promptGroups(groups: readonly ResolvedGroup[]): object[] {
+  return groups.map((group) =>
+    group.names.length <= MAX_PROMPT_GROUP_NAMES
+      ? { group: group.name, side: group.side, total: group.names.length, names: group.names }
+      : {
+          group: group.name,
+          side: group.side,
+          total: group.names.length,
+          names: group.names.slice(0, PROMPT_GROUP_SAMPLE),
+          sampleOnly: true,
+        },
+  );
+}
+
+export function buildPrompt(
+  request: ChatRequest,
+  candidateNames: readonly string[],
+  resolvedGroups: readonly ResolvedGroup[] = [],
+): string {
   const history = (request.history ?? []).slice(-10).map((turn) => `${turn.role.toUpperCase()}: ${turn.content}`);
   return [
     "You are Atlas, an anatomy assistant embedded in a 3D viewer that shows the untouched Z-Anatomy model.",
@@ -69,14 +120,17 @@ export function buildPrompt(request: ChatRequest, candidateNames: readonly strin
     '  {"type":"reset_camera"}',
     '  {"type":"set_view","preset":"anterior"|"posterior"|"left"|"right"|"superior"|"inferior"}',
     "Rules:",
-    "- Every entry in \"names\" must be copied character-for-character from CANDIDATE_RAW_NAMES. Never invent, translate, normalise or edit a name; suffixes such as .l, .r, .s, .g, .t are part of the raw name.",
+    "- Every entry in \"names\" must be copied character-for-character from CANDIDATE_RAW_NAMES or from RESOLVED_GROUPS. Never invent, translate, normalise or edit a name; suffixes such as .l, .r, .s, .g, .t are part of the raw name.",
     "- When the user asks to show, focus, find, locate, \"where is\", muestra, montre, zeige or mostra an internal or anatomical structure or group (heart, brain, skull, lungs, liver, femur, brachial plexus, IVC), emit {\"type\":\"fade_others\",\"names\":[...]} followed by {\"type\":\"focus\",\"names\":[...]}: the structures stay opaque and the surrounding skin and muscles turn translucent. Never use opaque \"show\" + \"focus\" for this, it hides internal targets behind outer muscles.",
+    "- When the structures are a whole group of RESOLVED_GROUPS (an organ, a bone set, a muscle group), emit one {\"type\":\"isolate\",\"names\":[...]} with every name of the group instead: dozens of translucent layers would wash a small organ out.",
     "- Use \"isolate\" only when the user explicitly asks to isolate, show only, aisla, isole or isoliere.",
-    "- If nothing in CANDIDATE_RAW_NAMES fits the request, say so in the reply and return no commands for it.",
+    "- RESOLVED_GROUPS lists anatomical groups the request designates, each with ALL its raw names. When the request names such a group, put every name of that group in the command (a group with sampleOnly:true lists only a sample: copy the sample, the server completes the rest).",
+    "- If nothing in CANDIDATE_RAW_NAMES or RESOLVED_GROUPS fits the request, say so in the reply and return no commands for it.",
     "- Questions that do not ask to change the view get \"commands\": [].",
     "- \"reply\" is a concise, accurate plain-text answer (at most about 120 words).",
     "",
     `CANDIDATE_RAW_NAMES: ${JSON.stringify(candidateNames)}`,
+    `RESOLVED_GROUPS: ${JSON.stringify(promptGroups(resolvedGroups))}`,
     `CURRENT_SCENE: ${JSON.stringify(request.sceneState ?? {})}`,
     history.length > 0 ? `CONVERSATION:\n${history.join("\n")}` : "CONVERSATION: (none)",
     `USER: ${request.message}`,
@@ -223,18 +277,30 @@ function failure(status: number, modelError: string): ChatOutcome {
   return { status, body: { reply: "", commands: [], matchedRawNames: [], unmatchedNames: [], modelError } };
 }
 
-/** Phrase-aware candidates (language and laterality aware) first, then the plain per-term candidates. */
-export function gatherCandidates(message: string, catalog: Catalog): CatalogItem[] {
-  const analysis = analyseQuery(message);
+/**
+ * Candidates of a request: first every member of the groups it resolves to (never truncated), then the
+ * phrase-aware candidates (language and laterality aware) of the phrases no group designates, the aliases
+ * and the plain per-term candidates, these within `MAX_CANDIDATES` names.
+ */
+export function gatherCandidates(
+  message: string,
+  catalog: Catalog,
+  knowledge: Knowledge = defaultKnowledge(),
+  analysis: QueryAnalysis = analyseQuery(message),
+  groups: GroupResolution = resolveRequestGroups(analysis, catalog, knowledge),
+): CatalogItem[] {
   const picked = new Map<string, CatalogItem>();
-  for (const item of catalog.candidatesForPhrases(analysis.phrases, MAX_CANDIDATES)) picked.set(item.name, item);
+  for (const item of catalog.itemsByNames(groups.names)) picked.set(item.name, item);
+  const limit = picked.size + MAX_CANDIDATES;
+  const loose = analysis.phrases.filter((_, index) => groups.phrases[index] == null);
+  for (const item of catalog.candidatesForPhrases(loose, MAX_CANDIDATES)) picked.set(item.name, item);
   // Aliases (other languages, lay synonyms, misspellings) with their laterality resolved.
-  for (const item of resolveAliasItems(message, catalog, loadAliasIndex()).items) {
-    if (picked.size >= MAX_CANDIDATES) break;
+  for (const item of resolveAliasItems(message, catalog, knowledge.aliases).items) {
+    if (picked.size >= limit) break;
     picked.set(item.name, item);
   }
   for (const item of catalog.candidates(extractTerms(message), MAX_CANDIDATES)) {
-    if (picked.size >= MAX_CANDIDATES) break;
+    if (picked.size >= limit) break;
     picked.set(item.name, item);
   }
   return [...picked.values()];
@@ -248,9 +314,20 @@ function namesOf(commands: readonly SceneCommand[]): string[] {
   return [...names];
 }
 
-export async function handleChat(request: ChatRequest, catalog: Catalog, runner: ClaudeRunner): Promise<ChatOutcome> {
-  const candidates = gatherCandidates(request.message, catalog);
+export async function handleChat(
+  request: ChatRequest,
+  catalog: Catalog,
+  runner: ClaudeRunner,
+  knowledge: Knowledge = defaultKnowledge(),
+): Promise<ChatOutcome> {
+  const analysis = analyseQuery(request.message);
+  const groups = resolveRequestGroups(analysis, catalog, knowledge);
+  const candidates = gatherCandidates(request.message, catalog, knowledge, analysis, groups);
   const candidateNames = new Set(candidates.map((item) => item.name));
+  // Names the prompt lists inside RESOLVED_GROUPS are not repeated as candidates.
+  for (const group of groups.groups) {
+    if (group.names.length <= MAX_PROMPT_GROUP_NAMES) for (const name of group.names) candidateNames.delete(name);
+  }
   // Names already selected in the scene stay available so "hide it" style requests work.
   for (const name of request.sceneState?.selectedNames ?? []) {
     if (catalog.names.has(name)) candidateNames.add(name);
@@ -258,7 +335,7 @@ export async function handleChat(request: ChatRequest, catalog: Catalog, runner:
 
   let answer: string;
   try {
-    answer = await runner(buildPrompt(request, [...candidateNames]));
+    answer = await runner(buildPrompt(request, [...candidateNames], groups.groups));
   } catch (error) {
     return failure(502, error instanceof Error ? error.message : "Assistant request failed");
   }
@@ -270,11 +347,12 @@ export async function handleChat(request: ChatRequest, catalog: Catalog, runner:
     return failure(502, "The assistant returned an invalid response");
   }
 
-  const analysis = analyseQuery(request.message);
   const resolved = resolveCommands(output.commands, catalog.names);
   if (resolved.commands.length === 0) {
     // The model produced nothing usable (no command, or only invented names): fall back to the catalog.
-    const plan = planDeterministicCommand(analysis, catalog) ?? planAliasCommand(analysis, request.message, catalog, loadAliasIndex());
+    const plan =
+      planDeterministicCommand(analysis, catalog, groups) ??
+      planAliasCommand(analysis, request.message, catalog, knowledge.aliases);
     if (plan !== null && plan.commands.every(hasNames)) {
       return {
         status: 200,
@@ -288,14 +366,16 @@ export async function handleChat(request: ChatRequest, catalog: Catalog, runner:
     }
   }
   // When every entity of the request resolves in the catalog, the model may not select more than that.
-  const grounded = groundedNames(analysis, catalog);
-  const commands = grounded === null ? resolved.commands : restrictToGrounded(resolved.commands, grounded);
+  const grounded = groundedNames(analysis, catalog, groups);
+  const restricted = grounded === null ? resolved.commands : restrictToGrounded(resolved.commands, grounded);
+  // A command on any member of a resolved group carries every member of it.
+  const commands = solidifyFocus(expandToGroups(restricted, groups), analysis, groups);
   return {
     status: 200,
     body: {
       reply: output.reply,
       commands,
-      matchedRawNames: grounded === null ? resolved.matchedNames : namesOf(commands),
+      matchedRawNames: namesOf(commands),
       unmatchedNames: resolved.unmatchedNames,
     },
   };

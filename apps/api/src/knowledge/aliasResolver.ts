@@ -99,7 +99,7 @@ function exactAt(tokens: readonly string[], start: number, index: AliasIndex): {
   return null;
 }
 
-interface FuzzyCandidate {
+export interface FuzzyCandidate {
   keys: string[];
   distance: number;
   score: number;
@@ -107,7 +107,7 @@ interface FuzzyCandidate {
 }
 
 /** The closest alias keys of a typed text (all keys tied for the best hit), or null when none is close. */
-function closestKeys(typed: string, index: AliasIndex): FuzzyCandidate | null {
+export function closestKeys(typed: string, index: AliasIndex): FuzzyCandidate | null {
   let best: FuzzyCandidate | null = null;
   for (const key of index.keys()) {
     const hit = fuzzyMatch(typed, key);

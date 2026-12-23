@@ -180,12 +180,27 @@ export interface PhraseHit {
 export class Catalog {
   readonly names: ReadonlySet<string>;
   private readonly indexed: readonly IndexedItem[];
+  private readonly itemByName: ReadonlyMap<string, CatalogItem>;
 
   private vocabularyCache: { word: string; key: string }[] | null = null;
 
   constructor(readonly items: readonly CatalogItem[]) {
     this.names = new Set(items.map((item) => item.name));
+    this.itemByName = new Map(items.map((item) => [item.name, item]));
     this.indexed = items.map(indexName);
+  }
+
+  /**
+   * The catalog items of exact raw names, in the order given, each once. A name that is not a node of the
+   * model is skipped: a group index can only ever contribute names the model really has.
+   */
+  itemsByNames(names: Iterable<string>): CatalogItem[] {
+    const found = new Map<string, CatalogItem>();
+    for (const name of names) {
+      const item = this.itemByName.get(name);
+      if (item !== undefined) found.set(name, item);
+    }
+    return [...found.values()];
   }
 
   /** Every distinct accent-free word that occurs in a raw name, with its phonetic key. */
@@ -230,7 +245,8 @@ export class Catalog {
     return [...alternatives];
   }
 
-  private correctPhrase(phrase: QueryPhrase): QueryPhrase {
+  /** The phrase with every concept the catalog does not know read as a misspelling (see `correctConcept`). */
+  correctPhrase(phrase: QueryPhrase): QueryPhrase {
     return { side: phrase.side, concepts: phrase.concepts.map((concept) => this.correctConcept(concept)) };
   }
 

@@ -10,7 +10,13 @@ export const VIEW_PRESETS = ["anterior", "posterior", "left", "right", "superior
 export const viewPresetSchema = z.enum(VIEW_PRESETS);
 export type ViewPreset = z.infer<typeof viewPresetSchema>;
 
-const namesSchema = z.array(z.string().min(1)).min(1).max(500);
+/**
+ * Upper bound of the names one command (and one scene-state list) may carry. It exceeds the number of mesh
+ * nodes of the Z-Anatomy model, so a whole anatomical group always fits in one command.
+ */
+export const MAX_NAMES_PER_COMMAND = 3000;
+
+const namesSchema = z.array(z.string().min(1)).min(1).max(MAX_NAMES_PER_COMMAND);
 
 export const sceneCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("focus"), names: namesSchema }),
@@ -30,6 +36,23 @@ export function hasNames(command: SceneCommand): command is NamedSceneCommand {
   return "names" in command;
 }
 
+export type NamedCommandType = NamedSceneCommand["type"];
+
+/**
+ * Commands carrying `names` under the per-command limit. `show` / `hide` only add to the scene, so a longer
+ * list is split over several commands. The other commands replace the previous selection: splitting them
+ * would keep only the last chunk, so they carry the first `MAX_NAMES_PER_COMMAND` names, in order.
+ */
+export function namedCommands(type: NamedCommandType, names: readonly string[]): SceneCommand[] {
+  if (names.length === 0) return [];
+  if (type !== "show" && type !== "hide") return [{ type, names: names.slice(0, MAX_NAMES_PER_COMMAND) }];
+  const commands: SceneCommand[] = [];
+  for (let start = 0; start < names.length; start += MAX_NAMES_PER_COMMAND) {
+    commands.push({ type, names: names.slice(start, start + MAX_NAMES_PER_COMMAND) });
+  }
+  return commands;
+}
+
 /** Strict shape the model must answer with. */
 export const assistantOutputSchema = z.object({
   reply: z.string(),
@@ -38,9 +61,9 @@ export const assistantOutputSchema = z.object({
 export type AssistantOutput = z.infer<typeof assistantOutputSchema>;
 
 export const sceneStateSchema = z.object({
-  selectedNames: z.array(z.string()).max(500).optional(),
-  isolatedNames: z.array(z.string()).max(500).optional(),
-  hiddenNames: z.array(z.string()).max(500).optional(),
+  selectedNames: z.array(z.string()).max(MAX_NAMES_PER_COMMAND).optional(),
+  isolatedNames: z.array(z.string()).max(MAX_NAMES_PER_COMMAND).optional(),
+  hiddenNames: z.array(z.string()).max(MAX_NAMES_PER_COMMAND).optional(),
   faded: z.boolean().optional(),
   viewPreset: z.string().max(40).optional(),
 });

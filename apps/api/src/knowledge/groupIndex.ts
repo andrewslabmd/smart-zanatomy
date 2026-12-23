@@ -7,9 +7,11 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AliasIndex } from "./aliasIndex.js";
+import { closestKeys } from "./aliasResolver.js";
 import { aliasKey, compareStrings, singularVariants, wordsOf } from "./aliasText.js";
 import { groupIdOf, groupKey, parseGroupData, type Group, type GroupData } from "./buildGroups.js";
-import { GROUP_SYNONYMS, type GroupSynonym } from "./groupSynonyms.js";
+import { fuzzyMatch, MIN_FUZZY_LENGTH } from "./fuzzy.js";
+import { GROUP_PARTS, GROUP_SYNONYMS, type GroupParts, type GroupSynonym } from "./groupSynonyms.js";
 
 export type { Group, GroupData } from "./buildGroups.js";
 
@@ -36,6 +38,8 @@ export const EMPTY_GROUP_DATA: GroupData = {
   groups: [],
 };
 
+const MAX_FUZZY_GROUPS = 4;
+
 export class GroupIndex {
   readonly groups: readonly Group[];
   private readonly byId = new Map<string, Group>();
@@ -45,6 +49,7 @@ export class GroupIndex {
   constructor(
     readonly data: GroupData,
     private readonly synonyms: readonly GroupSynonym[] = [],
+    private readonly parts: readonly GroupParts[] = [],
   ) {
     this.groups = data.groups;
     for (const group of data.groups) {
@@ -80,6 +85,32 @@ export class GroupIndex {
     return (this.byId.get(id)?.parents ?? []).flatMap((parent) => this.byId.get(parent) ?? []);
   }
 
+  /**
+   * Every raw name of a group as a whole: its own members first, then those of all its sub-groups (children,
+   * transitively) and of the groups declared as parts of it; each part sorted, each name once. Placeholder
+   * nodes without a single letter in their name (Z-Anatomy keeps a few "????????" objects) are no structure
+   * and are left out.
+   */
+  wholeMembers(group: Group): string[] {
+    const names = new Set<string>(sortedNames(group.members));
+    const seen = new Set<string>();
+    const pending: Group[] = [...this.childrenOf(group.id)];
+    for (const part of this.parts) {
+      if (aliasKey(part.group) === aliasKey(group.name)) {
+        for (const name of part.parts) pending.push(...this.exact(aliasKey(name)));
+      }
+    }
+    const rest = new Set<string>();
+    for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+      if (seen.has(next.id)) continue;
+      seen.add(next.id);
+      for (const member of next.members) rest.add(member);
+      pending.push(...this.childrenOf(next.id));
+    }
+    for (const name of sortedNames([...rest])) names.add(name);
+    return [...names].filter((name) => /\p{L}/u.test(name));
+  }
+
   /** Every group a raw GLB node belongs to, the most specific (smallest) group first. */
   groupsContaining(rawName: string): Group[] {
     if (this.containing === null) {
@@ -98,22 +129,61 @@ export class GroupIndex {
   /**
    * Groups a word or phrase designates. Tried in order, the first step with a result wins: the exact group
    * name, its singular / plural reading, a lay synonym (the alias index and the group synonyms), and last a
-   * group whose name starts with the phrase's words ("rotator cuff" -> "Rotator cuff muscles").
+   * group whose name starts with the phrase's words ("rotator cuff" -> "Rotator cuff muscles"). The last,
+   * loosest step is skipped when `allowPrefix` is false.
    */
-  find(text: string, aliasIndex?: AliasIndex): Group[] {
+  find(text: string, aliasIndex?: AliasIndex, allowPrefix = true): Group[] {
     const key = aliasKey(text);
     if (key.length === 0) return [];
     const steps: Array<() => Group[]> = [
       () => this.exact(key),
       () => this.pluralVariants(key).flatMap((variant) => this.exact(variant)),
       () => this.viaSynonyms(key, aliasIndex),
-      () => this.byWordPrefix(key),
     ];
+    if (allowPrefix) steps.push(() => this.byWordPrefix(key));
     for (const step of steps) {
       const found = unique(step());
       if (found.length > 0) return found;
     }
     return [];
+  }
+
+  /**
+   * Groups designated by a misspelled word or phrase: the closest group names (edit distance, trigram,
+   * Soundex), else the groups of the closest alias spellings. Ties are kept; a text that is equally close to
+   * more than `MAX_FUZZY_GROUPS` names is too ambiguous and gives none.
+   */
+  fuzzyFind(text: string, aliasIndex?: AliasIndex): Group[] {
+    const typed = aliasKey(text);
+    if (typed.length < MIN_FUZZY_LENGTH || !/^[a-z ]+$/.test(typed)) return [];
+    const own = this.closestGroupKeys(typed);
+    if (own.length > 0) return own.length > MAX_FUZZY_GROUPS ? [] : unique(own.flatMap((key) => this.exact(key)));
+    if (aliasIndex === undefined) return [];
+    const best = closestKeys(typed, aliasIndex);
+    if (best === null) return [];
+    const termIds = new Set(best.keys.flatMap((key) => aliasIndex.lookup(key) ?? []));
+    if (termIds.size > MAX_FUZZY_GROUPS) return [];
+    const terms = [...termIds].sort((a, b) => a - b).flatMap((id) => aliasIndex.terms[id] ?? []);
+    return unique(terms.flatMap((term) => this.exact(aliasKey(term.en))));
+  }
+
+  private closestGroupKeys(typed: string): string[] {
+    let bestDistance = Number.POSITIVE_INFINITY;
+    let bestScore = 0;
+    let keys: string[] = [];
+    for (const key of this.idsByAliasKey.keys()) {
+      const hit = fuzzyMatch(typed, key);
+      if (hit === null) continue;
+      const better = hit.distance < bestDistance || (hit.distance === bestDistance && hit.score > bestScore);
+      if (better) {
+        bestDistance = hit.distance;
+        bestScore = hit.score;
+        keys = [key];
+      } else if (hit.distance === bestDistance && hit.score === bestScore) {
+        keys.push(key);
+      }
+    }
+    return keys;
   }
 
   private exact(key: string): Group[] {
@@ -165,6 +235,10 @@ export class GroupIndex {
   }
 }
 
+function sortedNames(names: readonly string[]): string[] {
+  return [...names].sort(compareStrings);
+}
+
 function unique(groups: readonly Group[]): Group[] {
   return [...new Map(groups.map((group) => [group.id, group])).values()];
 }
@@ -187,6 +261,6 @@ let cachedIndex: GroupIndex | null = null;
 
 /** The group index of the repository (generated data plus the group synonyms), read once. */
 export function loadGroupIndex(): GroupIndex {
-  cachedIndex ??= new GroupIndex(readGroupData(), GROUP_SYNONYMS);
+  cachedIndex ??= new GroupIndex(readGroupData(), GROUP_SYNONYMS, GROUP_PARTS);
   return cachedIndex;
 }
