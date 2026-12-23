@@ -11,6 +11,10 @@ import {
   type ChatResponse,
 } from "./commands.js";
 import type { Catalog } from "./glbCatalog.js";
+import { classifyLateralityToken } from "./knowledge/laterality.js";
+import { filterBySide } from "./knowledge/rawNames.js";
+import { buildKnowledgeIndex, resolveQuery, type KnowledgeIndex, type Resolution } from "./knowledge/resolver.js";
+import { foldText } from "./knowledge/text.js";
 
 /** Sends a prompt to the model over stdin and resolves with the model's text answer. */
 export type ClaudeRunner = (prompt: string) => Promise<string>;
@@ -19,18 +23,23 @@ export const CLAUDE_ARGS = ["-p", "--output-format", "json", "--no-session-persi
 const CLAUDE_TIMEOUT_MS = 120_000;
 const MAX_CLI_OUTPUT_BYTES = 4 * 1024 * 1024;
 const MAX_CANDIDATES = 80;
+const MAX_RESOLVED_CANDIDATES = 60;
 
 const STOP_WORDS = new Set([
   "the", "and", "for", "with", "show", "hide", "isolate", "focus", "fade", "everything", "except", "all",
   "only", "others", "other", "please", "can", "you", "what", "where", "how", "does", "this", "that", "from",
-  "about", "tell", "view", "them", "are", "its", "structure", "structures", "zoom", "display", "left", "right",
+  "about", "tell", "view", "them", "are", "its", "structure", "structures", "zoom", "display",
 ]);
 
-/** Meaningful lower-case terms: length >= 3, de-duplicated, stop words removed, simple plural stems added. */
+/**
+ * Meaningful lower-case terms: accents folded, length >= 3, de-duplicated, stop words removed,
+ * simple plural stems added. Side words ("left", "right", "both", ...) are laterality, not terms:
+ * they are parsed by the knowledge layer instead.
+ */
 export function extractTerms(message: string): string[] {
   const terms = new Set<string>();
-  for (const word of message.toLowerCase().split(/[^a-z0-9]+/)) {
-    if (word.length < 3 || STOP_WORDS.has(word)) continue;
+  for (const word of foldText(message).split(/[^a-z0-9]+/)) {
+    if (word.length < 3 || STOP_WORDS.has(word) || classifyLateralityToken(word) !== null) continue;
     terms.add(word);
     if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss")) {
       terms.add(word.slice(0, -1));
@@ -39,7 +48,21 @@ export function extractTerms(message: string): string[] {
   return [...terms];
 }
 
-export function buildPrompt(request: ChatRequest, candidateNames: readonly string[]): string {
+/** One line of resolver evidence for the prompt: what the user's words were read as. */
+function describeResolution(resolution: Resolution | undefined): string[] {
+  if (resolution === undefined || (resolution.mentions.length === 0 && resolution.laterality === null)) return [];
+  const mentions = resolution.mentions.map((mention) => ({
+    text: mention.text,
+    structures: mention.concepts.slice(0, 5),
+    side: mention.laterality,
+  }));
+  return [
+    `PARSED_LATERALITY: ${JSON.stringify(resolution.laterality)} (left/right limit names to .l/.r or unsided structures; "both" keeps .l and .r)`,
+    `PARSED_MENTIONS: ${JSON.stringify(mentions)}`,
+  ];
+}
+
+export function buildPrompt(request: ChatRequest, candidateNames: readonly string[], resolution?: Resolution): string {
   const history = (request.history ?? []).slice(-10).map((turn) => `${turn.role.toUpperCase()}: ${turn.content}`);
   return [
     "You are Atlas, an anatomy assistant embedded in a 3D viewer that shows the untouched Z-Anatomy model.",
@@ -60,6 +83,7 @@ export function buildPrompt(request: ChatRequest, candidateNames: readonly strin
     "- \"reply\" is a concise, accurate plain-text answer (at most about 120 words).",
     "",
     `CANDIDATE_RAW_NAMES: ${JSON.stringify(candidateNames)}`,
+    ...describeResolution(resolution),
     `CURRENT_SCENE: ${JSON.stringify(request.sceneState ?? {})}`,
     history.length > 0 ? `CONVERSATION:\n${history.join("\n")}` : "CONVERSATION: (none)",
     `USER: ${request.message}`,
@@ -206,9 +230,47 @@ function failure(status: number, modelError: string): ChatOutcome {
   return { status, body: { reply: "", commands: [], matchedRawNames: [], unmatchedNames: [], modelError } };
 }
 
-export async function handleChat(request: ChatRequest, catalog: Catalog, runner: ClaudeRunner): Promise<ChatOutcome> {
-  const candidates = catalog.candidates(extractTerms(request.message), MAX_CANDIDATES);
-  const candidateNames = new Set(candidates.map((item) => item.name));
+const defaultIndexes = new WeakMap<Catalog, KnowledgeIndex>();
+
+/** Knowledge index for a catalog when none was supplied: lay synonyms, fuzzy and laterality only. */
+function indexFor(catalog: Catalog): KnowledgeIndex {
+  let index = defaultIndexes.get(catalog);
+  if (index === undefined) {
+    index = buildKnowledgeIndex(catalog.names);
+    defaultIndexes.set(catalog, index);
+  }
+  return index;
+}
+
+/**
+ * Candidate raw names for a message: alias-resolved structures first (multilingual, synonyms,
+ * typos, laterality), then plain substring candidates for the remaining terms. Every name is an
+ * exact catalog name.
+ */
+export function gatherCandidates(
+  message: string,
+  catalog: Catalog,
+  index: KnowledgeIndex,
+): { names: string[]; resolution: Resolution } {
+  const resolution = resolveQuery(index, message, { stopWords: STOP_WORDS });
+  const names = new Set<string>(resolution.rawNames.slice(0, MAX_RESOLVED_CANDIDATES));
+  const side = resolution.laterality === "left" || resolution.laterality === "right" ? resolution.laterality : null;
+  const termNames = catalog.candidates(extractTerms(message), MAX_CANDIDATES).map((item) => item.name);
+  for (const name of filterBySide(termNames, side)) {
+    if (names.size >= MAX_CANDIDATES) break;
+    names.add(name);
+  }
+  return { names: [...names], resolution };
+}
+
+export async function handleChat(
+  request: ChatRequest,
+  catalog: Catalog,
+  runner: ClaudeRunner,
+  knowledge?: KnowledgeIndex,
+): Promise<ChatOutcome> {
+  const gathered = gatherCandidates(request.message, catalog, knowledge ?? indexFor(catalog));
+  const candidateNames = new Set(gathered.names);
   // Names already selected in the scene stay available so "hide it" style requests work.
   for (const name of request.sceneState?.selectedNames ?? []) {
     if (catalog.names.has(name)) candidateNames.add(name);
@@ -216,7 +278,7 @@ export async function handleChat(request: ChatRequest, catalog: Catalog, runner:
 
   let answer: string;
   try {
-    answer = await runner(buildPrompt(request, [...candidateNames]));
+    answer = await runner(buildPrompt(request, [...candidateNames], gathered.resolution));
   } catch (error) {
     return failure(502, error instanceof Error ? error.message : "Assistant request failed");
   }
