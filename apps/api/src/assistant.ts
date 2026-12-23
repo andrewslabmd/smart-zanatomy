@@ -10,10 +10,11 @@ import {
   type AssistantOutput,
   type ChatRequest,
   type ChatResponse,
+  type SceneCommand,
 } from "./commands.js";
-import { planDeterministicCommand } from "./deterministicCommand.js";
+import { groundedNames, planDeterministicCommand, restrictToGrounded } from "./deterministicCommand.js";
 import type { Catalog, CatalogItem } from "./glbCatalog.js";
-import { analyseQuery, normalizeText } from "./queryAnalysis.js";
+import { analyseQuery, isNonEntityWord, normalizeText } from "./queryAnalysis.js";
 
 /** Sends a prompt to the model over stdin and resolves with the model's text answer. */
 export type ClaudeRunner = (prompt: string) => Promise<string>;
@@ -33,7 +34,7 @@ const STOP_WORDS = new Set([
 export function extractTerms(message: string): string[] {
   const terms = new Set<string>();
   for (const word of normalizeText(message).split(/[^a-z0-9]+/)) {
-    if (word.length < 3 || STOP_WORDS.has(word)) continue;
+    if (word.length < 3 || STOP_WORDS.has(word) || isNonEntityWord(word)) continue;
     terms.add(word);
     if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss")) {
       terms.add(word.slice(0, -1));
@@ -221,6 +222,14 @@ export function gatherCandidates(message: string, catalog: Catalog): CatalogItem
   return [...picked.values()];
 }
 
+function namesOf(commands: readonly SceneCommand[]): string[] {
+  const names = new Set<string>();
+  for (const command of commands) {
+    if (hasNames(command)) for (const name of command.names) names.add(name);
+  }
+  return [...names];
+}
+
 export async function handleChat(request: ChatRequest, catalog: Catalog, runner: ClaudeRunner): Promise<ChatOutcome> {
   const candidates = gatherCandidates(request.message, catalog);
   const candidateNames = new Set(candidates.map((item) => item.name));
@@ -243,28 +252,32 @@ export async function handleChat(request: ChatRequest, catalog: Catalog, runner:
     return failure(502, "The assistant returned an invalid response");
   }
 
+  const analysis = analyseQuery(request.message);
   const resolved = resolveCommands(output.commands, catalog.names);
   if (resolved.commands.length === 0) {
     // The model produced nothing usable (no command, or only invented names): fall back to the catalog.
-    const plan = planDeterministicCommand(analyseQuery(request.message), catalog);
-    if (plan !== null && hasNames(plan.command)) {
+    const plan = planDeterministicCommand(analysis, catalog);
+    if (plan !== null && plan.commands.every(hasNames)) {
       return {
         status: 200,
         body: {
           reply: plan.reply,
-          commands: [plan.command],
-          matchedRawNames: plan.command.names,
+          commands: plan.commands,
+          matchedRawNames: namesOf(plan.commands),
           unmatchedNames: resolved.unmatchedNames,
         },
       };
     }
   }
+  // When every entity of the request resolves in the catalog, the model may not select more than that.
+  const grounded = groundedNames(analysis, catalog);
+  const commands = grounded === null ? resolved.commands : restrictToGrounded(resolved.commands, grounded);
   return {
     status: 200,
     body: {
       reply: output.reply,
-      commands: resolved.commands,
-      matchedRawNames: resolved.matchedNames,
+      commands,
+      matchedRawNames: grounded === null ? resolved.matchedNames : namesOf(commands),
       unmatchedNames: resolved.unmatchedNames,
     },
   };

@@ -281,22 +281,57 @@ export class Catalog {
    * Prefers names that are exactly the entity (no unexplained words). Returns [] when nothing fits or
    * when the phrase is so generic that it would select more than `maxItems` names.
    */
-  resolvePhrase(phrase: QueryPhrase, maxItems: number): CatalogItem[] {
-    if (phrase.concepts.length === 0) return [];
+  resolvePhrase(typedPhrase: QueryPhrase, maxItems: number): CatalogItem[] {
+    return this.resolveHits(typedPhrase, maxItems).items;
+  }
+
+  /**
+   * Like `resolvePhrase`, but only when the phrase names its entity exactly: at least one raw name consists
+   * of nothing but the phrase's words. Returns [] otherwise (the phrase merely occurs inside other names).
+   */
+  resolveExactEntity(typedPhrase: QueryPhrase, maxItems: number): CatalogItem[] {
+    const { items, exact } = this.resolveHits(typedPhrase, maxItems);
+    return exact ? items : [];
+  }
+
+  private resolveHits(typedPhrase: QueryPhrase, maxItems: number): { items: CatalogItem[]; exact: boolean } {
+    const phrase = this.effectivePhrase(typedPhrase);
+    if (phrase.concepts.length === 0) return { items: [], exact: false };
     const complete = this.matchPhrase(phrase).filter((hit) => hit.matched === phrase.concepts.length);
     const sided = complete.some((hit) => hit.sameSide) ? complete.filter((hit) => hit.sameSide) : complete;
     const direct = sided.filter((hit) => hit.extra === 0);
     const chosen = direct.length > 0 ? direct : sided;
-    return chosen.length > maxItems ? [] : chosen.map((hit) => hit.item);
+    if (chosen.length > maxItems) return { items: [], exact: false };
+    return { items: chosen.map((hit) => hit.item), exact: direct.length > 0 };
   }
 
-  /** Best raw names for the given phrases, an equal share per phrase, fully matching names first. */
+  /**
+   * A phrase that points back to an earlier entity ("its motor root") names a part of it: when some raw
+   * name satisfies both the entity's and the part's concepts, the part is read that way; otherwise the
+   * phrase stands on its own. Phrases without context are returned unchanged.
+   */
+  private effectivePhrase(phrase: QueryPhrase): QueryPhrase {
+    const context = phrase.context ?? [];
+    if (context.length === 0 || phrase.concepts.length === 0) return { side: phrase.side, concepts: phrase.concepts };
+    const combined: QueryPhrase = { side: phrase.side, concepts: [...context, ...phrase.concepts] };
+    const complete = this.matchPhrase(combined).some((hit) => hit.matched === combined.concepts.length);
+    return complete ? combined : { side: phrase.side, concepts: phrase.concepts };
+  }
+
+  /**
+   * Best raw names for the given phrases, an equal share per phrase, fully matching names first. A phrase
+   * that some name satisfies completely offers only such names: partial matches would just be noise that
+   * invites an over-broad selection.
+   */
   candidatesForPhrases(phrases: readonly QueryPhrase[], maxTotal: number): CatalogItem[] {
     if (phrases.length === 0) return [];
     const perPhrase = Math.max(12, Math.floor(maxTotal / phrases.length));
     const picked = new Map<string, CatalogItem>();
-    for (const phrase of phrases) {
-      for (const hit of this.matchPhrase(phrase).slice(0, perPhrase)) {
+    for (const typed of phrases) {
+      const phrase = this.effectivePhrase(typed);
+      const hits = this.matchPhrase(phrase);
+      const best = hits[0]?.matched ?? 0;
+      for (const hit of hits.filter((candidate) => candidate.matched === best).slice(0, perPhrase)) {
         picked.set(hit.item.name, hit.item);
       }
     }

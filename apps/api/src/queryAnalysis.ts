@@ -19,6 +19,16 @@ export interface QueryPhrase {
   side: Side | null;
   /** Every concept is satisfied by any one of its alternatives (word-start match). */
   concepts: string[][];
+  /**
+   * The command verb of the clause this phrase belongs to ("isolate X and then zoom on Y" gives each phrase
+   * its own verb). A phrase without a verb of its own continues the previous clause's verb.
+   */
+  intent?: Intent | null;
+  /**
+   * Concepts of the entity a possessive pronoun points back to ("... its motor root"): the phrase names a
+   * part of that entity, so the part must also match these concepts when the catalog allows it.
+   */
+  context?: string[][];
 }
 
 export interface QueryAnalysis {
@@ -52,12 +62,30 @@ const STOP_WORDS = new Set([
   // French
   "les", "des", "du", "au", "aux", "dans", "sur", "pour", "avec", "moi", "tout", "tous", "toutes", "seulement",
   "structure", "svp", "stp", "plait", "s", "l", "d", "j",
+  // The word for "view" ("center the view on X") in other languages names no structure either.
+  "vue", "vista", "vision", "visao", "ansicht",
   // German
   "der", "die", "das", "den", "dem", "ein", "eine", "einen", "und", "von", "mit", "mir", "alle", "alles", "nur",
-  "bitte", "des", "im", "am", "zum", "zur",
+  "bitte", "des", "im", "am", "zum", "zur", "auf", "aus", "bei", "dann", "danach", "ihn", "ihm", "sie",
 ]);
 
-const CONJUNCTIONS = new Set(["and", "y", "e", "et", "und", "o", "ou", "or", "oder", "oder", "plus", "ademas", "also"]);
+/** Words that end one clause and start the next, whether they join entities or order two commands. */
+const CONJUNCTIONS = new Set([
+  "and", "y", "e", "et", "und", "o", "ou", "or", "oder", "plus", "ademas", "also",
+  // Sequencing ("isolate X, then zoom on Y")
+  "then", "afterwards", "dann", "danach", "anschliessend", "luego", "despues", "entonces", "puis", "ensuite",
+  "poi", "depois",
+]);
+
+/** Possessive pronouns: the phrase they sit in names a part of the entity mentioned before. */
+const PRONOUNS = new Set([
+  "its", "his", "her", "their", "seine", "seinen", "seinem", "seiner", "seines", "ihre", "ihren", "ihrem",
+  "ihrer", "ihres", "dessen", "deren", "su", "sus", "son", "sa", "ses", "leur", "leurs", "suo", "sua", "suoi",
+  "sue", "seu", "seus", "suas",
+]);
+
+/** Words that restrict the scene to the named structures ("show only X"); they scope the whole request. */
+const ONLY_WORDS = new Set(["only", "solo", "solamente", "seulement", "nur", "somente", "soltanto"]);
 
 const EXCEPT_WORDS = new Set(["except", "excepto", "salvo", "sauf", "ausser", "exceto", "tranne", "menos", "excluding", "without"]);
 
@@ -176,7 +204,7 @@ const INTENT_VERBS: readonly { intent: Intent; stems: Stems }[] = [
   {
     intent: "isolate",
     stems: {
-      exact: ["only", "solo", "solamente", "seulement", "nur", "somente", "soltanto"],
+      exact: [...ONLY_WORDS],
       prefixes: ["isolat", "isola", "aisl", "isole", "isolier"],
     },
   },
@@ -198,7 +226,7 @@ const INTENT_VERBS: readonly { intent: Intent; stems: Stems }[] = [
         "focus", "zoom", "highlight", "locate", "find", "select", "where", "donde", "dove", "onde", "centra",
         "centre", "centrar", "centrer",
       ],
-      prefixes: ["enfoc", "resalt", "localiz", "encuentr", "busc", "selecc", "destac", "fokus", "trouv", "cherch"],
+      prefixes: ["zoom", "enfoc", "resalt", "localiz", "encuentr", "busc", "selecc", "destac", "fokus", "trouv", "cherch", "zentrier", "centr"],
     },
   },
   {
@@ -294,7 +322,12 @@ const GLOSSARY: readonly { stems: readonly string[]; en: readonly string[] }[] =
   { stems: ["ligamento", "ligament", "ligamente"], en: ["ligament"] },
   { stems: ["arteria", "artere", "arterie"], en: ["artery", "arteries", "arterial"] },
   { stems: ["vena", "veine", "vene", "veia"], en: ["vein", "venous"] },
-  { stems: ["nervio", "nerf", "nervo", "nerve"], en: ["nerve", "neural"] },
+  { stems: ["nervio", "nerf", "nervo", "nerve", "nervus", "nervi"], en: ["nerve", "neural"] },
+  // Parts of a nerve and other qualifiers that raw names spell in English.
+  { stems: ["motorisch", "moteur", "motric", "motriz", "motora", "motore", "motori"], en: ["motor"] },
+  { stems: ["sensori", "sensitiv", "sensibil"], en: ["sensory"] },
+  { stems: ["wurzel", "raiz", "racine", "radice", "radici"], en: ["root"] },
+  { stems: ["zweig", "rama", "ramo", "branche"], en: ["branch", "ramus"] },
   { stems: ["ojo", "oeil", "occhio", "olho", "auge"], en: ["eye", "eyeball", "ocular"] },
   { stems: ["oreja", "oido", "oreille", "orecchio", "orelha", "ohr"], en: ["ear", "auricle", "auricular"] },
   { stems: ["nariz", "nez", "naso", "nase"], en: ["nose", "nasal"] },
@@ -337,6 +370,44 @@ const GLOSSARY: readonly { stems: readonly string[]; en: readonly string[] }[] =
   { stems: ["aorta"], en: ["aorta", "aortic"] },
   { stems: ["sistema", "systeme", "system"], en: ["system"] },
   { stems: ["esqueleto", "squelette", "scheletro", "esqueleto", "skelett"], en: ["skeletal", "skeleton"] },
+  // Eye: the raw names use the English / Latin term, other languages their own word for each part.
+  { stems: ["cristallin", "cristalin", "cristallino", "lente", "linse"], en: ["lens"] },
+  { stems: ["retine", "retini", "netzhaut"], en: ["retina", "retinal"] },
+  { stems: ["sclerotique", "sclerotica", "esclerotica", "esclera", "sklera", "lederhaut"], en: ["sclera", "scleral"] },
+  { stems: ["cornee", "hornhaut"], en: ["cornea", "corneal"] },
+  { stems: ["regenbogenhaut"], en: ["iris"] },
+  { stems: ["vitre", "vitreo", "vitreux", "glaskorper", "glaskoerper"], en: ["vitreous"] },
+  { stems: ["zonula", "zonule", "zonul"], en: ["zonular", "zonule"] },
+  { stems: ["fibra", "fibre", "faser", "fibr"], en: ["fibre", "fiber"] },
+  { stems: ["cuerpo", "corps", "corpo", "korper", "koerper"], en: ["body"] },
+  { stems: ["optique", "optico", "ottico", "optisch"], en: ["optic"] },
+  // Ear: inner-ear organs and the three ossicles.
+  { stems: ["cochlee", "coclea", "schnecke"], en: ["cochlea", "cochlear"] },
+  { stems: ["martillo", "marteau", "martello", "martelo", "hammer"], en: ["malleus"] },
+  { stems: ["yunque", "enclume", "incudine", "incude", "amboss", "anvil"], en: ["incus"] },
+  { stems: ["estribo", "etrier", "staffa", "steigbugel", "steigbuegel", "stirrup"], en: ["stapes"] },
+  { stems: ["timpan", "trommelfell", "eardrum"], en: ["tympanic", "tympani"] },
+  { stems: ["semicirculaire", "semicircolar", "semicircular", "bogengang", "bogengange"], en: ["semicircular"] },
+  { stems: ["laberinto", "labyrinthe", "labirinto", "labyrinth"], en: ["labyrinth", "labyrinthine"] },
+  { stems: ["vestibulo", "vestibule", "vestibolo"], en: ["vestibule", "vestibular"] },
+  // Throat, glands and organs of the trunk.
+  { stems: ["laringe", "larynx", "kehlkopf"], en: ["larynx", "laryngeal"] },
+  { stems: ["faringe", "pharynx", "rachen"], en: ["pharynx", "pharyngeal"] },
+  { stems: ["amigdal", "amygdale", "tonsilla", "mandeln"], en: ["tonsil", "amygdala"] },
+  { stems: ["timo", "thym"], en: ["thymus"] },
+  { stems: ["hipofisis", "hypophys", "ipofisi"], en: ["pituitary", "hypophysis"] },
+  { stems: ["talamo", "thalam"], en: ["thalamus", "thalamic"] },
+  { stems: ["hipotalamo", "hypothalam", "ipotalamo"], en: ["hypothalamus"] },
+  { stems: ["medula", "moelle", "midollo"], en: ["medulla"] },
+  { stems: ["ciego", "caecum", "cieco", "blinddarm"], en: ["cecum", "caecum"] },
+  { stems: ["apendice", "appendice"], en: ["appendix", "appendicular"] },
+  { stems: ["yeyuno", "jejuno", "digiuno"], en: ["jejunum"] },
+  { stems: ["ileon", "ileo"], en: ["ileum", "ileal"] },
+  { stems: ["recto", "retto", "mastdarm"], en: ["rectum", "rectal"] },
+  { stems: ["uretra", "uretre", "harnrohre"], en: ["urethra", "urethral"] },
+  { stems: ["utero", "uterin", "gebarmutter"], en: ["uterus", "uterine"] },
+  { stems: ["ovario", "ovaire", "ovaio", "eierstock"], en: ["ovary", "ovarian"] },
+  { stems: ["testiculo", "testicule", "testicolo", "hoden"], en: ["testis", "testicular"] },
 ];
 
 const NORMALIZED_GLOSSARY = GLOSSARY.map(({ stems, en }) => ({ stems: stems.map(normalizeText), en }));
@@ -405,14 +476,21 @@ interface AnalysedPhrase extends QueryPhrase {
   /** Every laterality word met in the phrase (kept even when the phrase has no concept of its own). */
   sides: ReadonlySet<Side>;
   bilateral: boolean;
+  /** A possessive pronoun refers back to an entity named earlier. */
+  anaphoric: boolean;
 }
 
 function analysePhrase(tokens: readonly string[]): AnalysedPhrase {
   const sides = new Set<Side>();
   let bilateral = false;
+  let anaphoric = false;
   const concepts: string[][] = [];
   const seen = new Set<string>();
   for (const token of tokens) {
+    if (PRONOUNS.has(token)) {
+      anaphoric = true;
+      continue;
+    }
     if (matchesStems(token, BILATERAL)) {
       bilateral = true;
       continue;
@@ -431,7 +509,7 @@ function analysePhrase(tokens: readonly string[]): AnalysedPhrase {
   }
   // Both sides named (or asked for) means no side filter at all.
   const only = sides.size === 1 && !bilateral ? [...sides][0] : undefined;
-  return { side: only ?? null, concepts, sides, bilateral };
+  return { side: only ?? null, concepts, sides, bilateral, anaphoric };
 }
 
 /** Verb tokens carry no anatomical meaning. */
@@ -466,14 +544,39 @@ function entityText(message: string, intent: Intent | null): string {
   return match === null ? message : normalized.slice(match.index + match[0].length);
 }
 
+/**
+ * True for a word that never names an anatomical entity: a stop word, a command verb, a laterality or
+ * both-sides word, a pronoun or a connective. Used to keep such words out of plain text searches.
+ */
+export function isNonEntityWord(token: string): boolean {
+  return (
+    STOP_WORDS.has(token) ||
+    PRONOUNS.has(token) ||
+    CONJUNCTIONS.has(token) ||
+    SIDE_NOUNS.has(token) ||
+    matchesAny(token) ||
+    matchesStems(token, BILATERAL) ||
+    sideOfToken(token) !== null
+  );
+}
+
 export function analyseQuery(message: string): QueryAnalysis {
-  const intent = detectIntent(tokenize(message));
+  const allTokens = tokenize(message);
+  const intent = detectIntent(allTokens);
+  const scopedToSelection = allTokens.some((token) => ONLY_WORDS.has(token));
   const phrases: QueryPhrase[] = [];
+  // Each clause carries its own verb ("isolate X and then zoom on Y"); a clause without one continues the last.
+  let lastIntent: Intent | null = null;
+  // The last phrase that named an entity in full: a pronoun in a later phrase points back to it.
+  let anchor: QueryPhrase | null = null;
   // Sides named in a phrase without any structure ("left and right femur") belong to the next structure.
   const pending = new Set<Side>();
   let pendingBilateral = false;
   for (const tokens of splitPhrases(entityText(message, intent))) {
     const phrase = analysePhrase(tokens);
+    if (intent !== "fade_others") {
+      lastIntent = detectIntent(tokens.filter((token) => !ONLY_WORDS.has(token))) ?? lastIntent;
+    }
     if (phrase.concepts.length === 0) {
       for (const side of phrase.sides) pending.add(side);
       pendingBilateral ||= phrase.bilateral;
@@ -485,7 +588,16 @@ export function analyseQuery(message: string): QueryAnalysis {
     pendingBilateral = false;
     // A side that was only said before a structure applies when it is the only one; two sides cancel out.
     const side = sides.size === 1 && !bilateral ? ([...sides][0] ?? null) : null;
-    phrases.push({ side, concepts: phrase.concepts });
+    let phraseIntent = intent === "fade_others" ? intent : (lastIntent ?? intent);
+    if (scopedToSelection && phraseIntent === "focus") phraseIntent = "isolate";
+    const entry: QueryPhrase = { side, concepts: phrase.concepts, intent: phraseIntent };
+    if (phrase.anaphoric && anchor !== null) {
+      entry.context = anchor.concepts;
+      if (sides.size === 0 && !bilateral) entry.side = anchor.side;
+    } else {
+      anchor = entry;
+    }
+    phrases.push(entry);
   }
   return { intent, phrases };
 }

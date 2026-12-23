@@ -435,3 +435,144 @@ describe("misspelled, phonetic and foreign requests", () => {
     expect(faded.body.commands).toEqual([{ type: "fade_others", names: ["Hippocampus.l", "Hippocampus.r"] }]);
   });
 });
+
+describe("compound requests: one verb and one selection per clause", () => {
+  const nerveNames = [
+    "Trigeminal nerve (V).l",
+    "Trigeminal nerve (V).r",
+    "Motor root of trigeminal nerve.l",
+    "Motor root of trigeminal nerve.r",
+    "Sensory root of trigeminal nerve.l",
+    "Sensory root of trigeminal nerve.r",
+    "Ophthalmic nerve.r",
+    "Maxillary nerve.r",
+    "Buccal nerve.r",
+    "Facial nerve (VII).r",
+    "Femur.l",
+    "Femur.r",
+    "Heart.t",
+    "Liver.s",
+    "Splenic vein",
+    "Azygos vein",
+  ];
+  const nerveCatalog = new Catalog(nerveNames.map((name, meshIndex): CatalogItem => ({ name, meshIndex, parentName: null })));
+  const nervePlan = (message: string) => planDeterministicCommand(analyseQuery(message), nerveCatalog);
+
+  const trigeminal = { type: "isolate", names: ["Trigeminal nerve (V).r"] };
+  const motorRoot = { type: "focus", names: ["Motor root of trigeminal nerve.r"] };
+
+  it.each([
+    "isoliere den rechten Nervus trigeminus und zoome dann auf seine motorische Wurzel",
+    "isolate the right trigeminal nerve and then zoom on its motor root",
+    "isolate the right trigeminal nerve, then zoom on its motor root",
+    "aisla el nervio trigémino derecho y luego enfoca su raíz motora",
+    "isole le nerf trigéminal droit puis zoome sur sa racine motrice",
+  ])("gives each clause its own verb and resolves a part of the earlier entity: %s", (message) => {
+    expect(nervePlan(message)?.commands).toEqual([trigeminal, motorRoot]);
+  });
+
+  it("reads a pronoun as a part of the previous entity and keeps its laterality", () => {
+    const phrases = analyseQuery("isolate the left trigeminal nerve then zoom on its sensory root").phrases;
+    expect(phrases.map((phrase) => phrase.intent)).toEqual(["isolate", "focus"]);
+    expect(phrases[1]?.side).toBe("l");
+    expect(phrases[1]?.context).toEqual(phrases[0]?.concepts);
+    expect(nervePlan("isolate the left trigeminal nerve then zoom on its sensory root")?.commands).toEqual([
+      { type: "isolate", names: ["Trigeminal nerve (V).l"] },
+      { type: "focus", names: ["Sensory root of trigeminal nerve.l"] },
+    ]);
+  });
+
+  it("falls back to the phrase alone when no name fits the earlier entity as well", () => {
+    expect(nervePlan("show the heart and then isolate its femur")?.commands).toEqual([
+      { type: "focus", names: ["Heart.t"] },
+      { type: "isolate", names: ["Femur.l", "Femur.r"] },
+    ]);
+  });
+
+  it.each([
+    ["show the heart and hide the liver", [{ type: "focus", names: ["Heart.t"] }, { type: "hide", names: ["Liver.s"] }]],
+    ["muestra el corazón y oculta el hígado", [{ type: "focus", names: ["Heart.t"] }, { type: "hide", names: ["Liver.s"] }]],
+    ["hide the heart and the liver", [{ type: "hide", names: ["Heart.t", "Liver.s"] }]],
+    ["show only the heart and the liver", [{ type: "isolate", names: ["Heart.t", "Liver.s"] }]],
+    ["show the heart and the liver only", [{ type: "isolate", names: ["Heart.t", "Liver.s"] }]],
+  ])("does not apply one verb to every entity of: %s", (message, commands) => {
+    expect(nervePlan(message)?.commands).toEqual(commands);
+  });
+
+  it("keeps a single command for a single-verb request", () => {
+    const planned = nervePlan("isolate the right trigeminal nerve");
+    expect(planned?.commands).toEqual([trigeminal]);
+    expect(planned?.command).toEqual(trigeminal);
+  });
+
+  it("does not offer unrelated structures as prompt candidates", () => {
+    const names = gatherCandidates(
+      "isoliere den rechten Nervus trigeminus und zoome dann auf seine motorische Wurzel",
+      nerveCatalog,
+    ).map((item) => item.name);
+    expect(names).toEqual(expect.arrayContaining(["Trigeminal nerve (V).r", "Motor root of trigeminal nerve.r"]));
+    expect(names).not.toContain("Splenic vein");
+    expect(names).not.toContain("Azygos vein");
+    expect(names).not.toContain("Ophthalmic nerve.r");
+    expect(names).not.toContain("Buccal nerve.r");
+    for (const name of names) expect(nerveCatalog.names.has(name)).toBe(true);
+  });
+
+  it("keeps verbs, pronouns, connectives and sides out of the plain term search", () => {
+    const terms = extractTerms("isoliere den rechten Nervus trigeminus und zoome dann auf seine motorische Wurzel");
+    for (const word of ["isoliere", "den", "rechten", "und", "zoome", "dann", "auf", "seine"]) {
+      expect(terms).not.toContain(word);
+    }
+    expect(terms).toEqual(expect.arrayContaining(["nervus", "trigeminus", "motorische", "wurzel"]));
+  });
+
+  describe("model answers that select more than the request designates", () => {
+    const overBroad: ClaudeRunner = () =>
+      Promise.resolve(
+        JSON.stringify({
+          reply: "ok",
+          commands: [
+            { type: "isolate", names: ["Trigeminal nerve (V).r", "Ophthalmic nerve.r", "Maxillary nerve.r"] },
+            {
+              type: "focus",
+              names: ["Motor root of trigeminal nerve.r", "Sensory root of trigeminal nerve.r", "Buccal nerve.r"],
+            },
+          ],
+        }),
+      );
+
+    it("trims the selection to the structures the request names", async () => {
+      const message = "isoliere den rechten Nervus trigeminus und zoome dann auf seine motorische Wurzel";
+      const outcome = await handleChat({ message }, nerveCatalog, overBroad);
+      expect(outcome.body.commands).toEqual([trigeminal, motorRoot]);
+      expect([...outcome.body.matchedRawNames].sort()).toEqual([
+        "Motor root of trigeminal nerve.r",
+        "Trigeminal nerve (V).r",
+      ]);
+    });
+
+    it("leaves the model alone when the request is not fully understood", async () => {
+      const outcome = await handleChat({ message: "isolate the right trigeminal nerve and its branches" }, nerveCatalog, overBroad);
+      expect(outcome.body.commands).toHaveLength(2);
+      expect(outcome.body.matchedRawNames).toHaveLength(6);
+    });
+
+    it("never empties a command the model chose differently from the deterministic reading", async () => {
+      const outcome = await handleChat({ message: "isolate the right trigeminal nerve" }, nerveCatalog, () =>
+        Promise.resolve(JSON.stringify({ reply: "ok", commands: [{ type: "isolate", names: ["Facial nerve (VII).r"] }] })),
+      );
+      expect(outcome.body.commands).toEqual([{ type: "isolate", names: ["Facial nerve (VII).r"] }]);
+    });
+
+    it("builds both commands from the catalog when the model emits nothing", async () => {
+      const empty: ClaudeRunner = () => Promise.resolve(JSON.stringify({ reply: "No match.", commands: [] }));
+      const outcome = await handleChat(
+        { message: "isolate the right trigeminal nerve and then zoom on its motor root" },
+        nerveCatalog,
+        empty,
+      );
+      expect(outcome.body.commands).toEqual([trigeminal, motorRoot]);
+      expect(outcome.body.matchedRawNames).toEqual([...trigeminal.names, ...motorRoot.names]);
+    });
+  });
+});
