@@ -11,10 +11,13 @@ import {
   easeInOutCubic,
   fitDistance,
   initialSceneState,
+  MIN_APPARENT_PIXELS,
+  minimumInflation,
   presetDirection,
   selectNames,
   toApiSceneState,
   unionBounds,
+  worldPerPixel,
   type Bounds,
 } from "./sceneState";
 
@@ -156,6 +159,34 @@ describe("api scene state and labels", () => {
     expect(describeCommand({ type: "hide", names: ["Heart.t"] })).toBe("Hide · Heart.t");
     expect(describeCommand({ type: "set_view", preset: "left" })).toBe("View · left");
     expect(describeCommand({ type: "show_all" })).toBe("Show all");
+  });
+});
+
+describe("minimum apparent thickness", () => {
+  it("measures the size of a pixel from the camera distance", () => {
+    const pixel = worldPerPixel(2, 35, 600);
+    expect(pixel).toBeCloseTo((2 * 2 * Math.tan((17.5 * Math.PI) / 180)) / 600, 10);
+    expect(worldPerPixel(4, 35, 600)).toBeCloseTo(pixel * 2, 10);
+    expect(worldPerPixel(0, 35, 600)).toBe(0);
+    expect(worldPerPixel(2, 35, 0)).toBe(0);
+  });
+
+  it("thickens a sub-pixel structure up to the minimum and leaves a thick one alone", () => {
+    const pixel = 0.0024;
+    const thin = 0.0014;
+    const inflated = minimumInflation(thin, pixel);
+    expect(inflated).toBeGreaterThan(0);
+    expect(thin + 2 * inflated).toBeCloseTo(MIN_APPARENT_PIXELS * pixel, 10);
+    expect(minimumInflation(0.01, pixel)).toBe(0);
+    expect(minimumInflation(MIN_APPARENT_PIXELS * pixel, pixel)).toBe(0);
+  });
+
+  it("inflates less the closer the camera gets, and never for unusable input", () => {
+    expect(minimumInflation(0.0014, 0.0012)).toBeLessThan(minimumInflation(0.0014, 0.0024));
+    expect(minimumInflation(Number.NaN, 0.0024)).toBe(0);
+    expect(minimumInflation(0.0014, 0)).toBe(0);
+    expect(minimumInflation(0.0014, Number.NaN)).toBe(0);
+    expect(minimumInflation(-1, 0.0024)).toBeCloseTo(MIN_APPARENT_PIXELS * 0.0012, 10);
   });
 });
 

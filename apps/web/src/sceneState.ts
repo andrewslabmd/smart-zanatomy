@@ -302,6 +302,29 @@ export function computeCameraGoal(
   };
 }
 
+/** Smallest apparent diameter (px) a highlighted structure is drawn with, so hair-thin nerves and vessels stay continuous lines. */
+export const MIN_APPARENT_PIXELS = 2;
+
+/** World-space size of one screen pixel at `distance` from a perspective camera. */
+export function worldPerPixel(distance: number, fovDegrees: number, viewportHeightPx: number): number {
+  if (!(distance > 0) || !(viewportHeightPx > 0)) return 0;
+  return (2 * distance * Math.tan((fovDegrees * Math.PI) / 360)) / viewportHeightPx;
+}
+
+/**
+ * Distance (world units) a surface of a structure `thickness` thick is pushed outwards along its normals so
+ * that it spans at least `minPixels` on screen. Zero for a structure that is already thick enough: only
+ * sub-pixel structures change, and never by more than what brings them up to the minimum.
+ */
+export function minimumInflation(
+  thickness: number,
+  pixelSize: number,
+  minPixels = MIN_APPARENT_PIXELS,
+): number {
+  if (!Number.isFinite(thickness) || !Number.isFinite(pixelSize) || pixelSize <= 0) return 0;
+  return Math.max(0, (minPixels * pixelSize - Math.max(0, thickness)) / 2);
+}
+
 export function easeInOutCubic(t: number): number {
   const x = Math.min(1, Math.max(0, t));
   return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;

@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { Bounds, Vec3, Visibility } from "./sceneState";
-import { unionBounds } from "./sceneState";
+import { minimumInflation, unionBounds, worldPerPixel } from "./sceneState";
 
 /**
  * Raw GLB node names are never changed. three.js sanitises `Object3D.name`
@@ -163,6 +163,73 @@ export function buildRegistry(scene: THREE.Object3D): ModelRegistry {
   return { scene, entries, meshToEntry, framingBounds };
 }
 
+const thicknessByMesh = new WeakMap<THREE.Mesh, number>();
+const corner = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()] as const;
+
+/**
+ * Mean thickness of a mesh in its own units: surface area / (pi * length) with the length of the bounding box
+ * diagonal, which is the diameter of a tube. Compact bodies measure about their radius, so only genuinely
+ * slender structures (nerves, vessels) come out thin. Cached per mesh.
+ */
+export function meshThickness(mesh: THREE.Mesh): number {
+  const cached = thicknessByMesh.get(mesh);
+  if (cached !== undefined) return cached;
+  const geometry = mesh.geometry;
+  const position = geometry.getAttribute("position");
+  if (!geometry.boundingBox) geometry.computeBoundingBox();
+  const box = geometry.boundingBox;
+  let thickness = Number.POSITIVE_INFINITY;
+  if (position && box && !box.isEmpty()) {
+    const length = box.min.distanceTo(box.max);
+    const index = geometry.index;
+    const count = index ? index.count : position.count;
+    let area = 0;
+    for (let i = 0; i + 2 < count; i += 3) {
+      for (let k = 0; k < 3; k++) corner[k]?.fromBufferAttribute(position, index ? index.getX(i + k) : i + k);
+      const [a, b, c] = corner;
+      if (a && b && c) area += b.clone().sub(a).cross(c.clone().sub(a)).length() / 2;
+    }
+    if (length > 0 && area > 0) thickness = area / (Math.PI * length);
+  }
+  thicknessByMesh.set(mesh, thickness);
+  return thickness;
+}
+
+const NO_RENDER_HOOK = (): void => undefined;
+const sphereCenter = new THREE.Vector3();
+
+/**
+ * Draws a highlighted slender structure with a minimum apparent thickness. A nerve or a vessel only a
+ * millimetre thick is thinner than a pixel at whole-limb zoom and would render as a dashed, faint line: its
+ * surface is pushed out along the normals by just what brings it up to a couple of pixels. A structure that is
+ * thick enough on screen is not changed at all.
+ */
+function keepVisibleWhenThin(mesh: THREE.Mesh, material: THREE.MeshStandardMaterial): void {
+  const inflate = { value: 0 };
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms["uInflate"] = inflate;
+    shader.vertexShader = `uniform float uInflate;\n${shader.vertexShader}`.replace(
+      "#include <begin_vertex>",
+      "#include <begin_vertex>\n  transformed += normalize(objectNormal) * uInflate;",
+    );
+  };
+  material.customProgramCacheKey = () => "inflate-thin";
+  material.needsUpdate = true;
+  const thickness = meshThickness(mesh);
+  mesh.onBeforeRender = (renderer, _scene, camera) => {
+    inflate.value = 0;
+    if (!(camera instanceof THREE.PerspectiveCamera) || !Number.isFinite(thickness)) return;
+    const geometry = mesh.geometry;
+    if (!geometry.boundingSphere) geometry.computeBoundingSphere();
+    const sphere = geometry.boundingSphere;
+    const scale = mesh.matrixWorld.getMaxScaleOnAxis();
+    if (!sphere || !(scale > 0)) return;
+    sphereCenter.copy(sphere.center).applyMatrix4(mesh.matrixWorld);
+    const pixel = worldPerPixel(camera.position.distanceTo(sphereCenter), camera.fov, renderer.domElement.clientHeight);
+    inflate.value = minimumInflation(thickness * scale, pixel) / scale;
+  };
+}
+
 const FADED_OPACITY = 0.07;
 const HIGHLIGHT_EMISSIVE_INTENSITY = 0.6;
 
@@ -248,6 +315,7 @@ export class AppearanceController {
     if (clone instanceof THREE.MeshStandardMaterial) {
       clone.emissive.set(this.highlightColor);
       clone.emissiveIntensity = HIGHLIGHT_EMISSIVE_INTENSITY;
+      keepVisibleWhenThin(mesh, clone);
     }
     this.highlights.set(mesh, clone);
     return clone;
@@ -257,6 +325,7 @@ export class AppearanceController {
     const clone = this.highlights.get(mesh);
     if (!clone) return;
     this.highlights.delete(mesh);
+    mesh.onBeforeRender = NO_RENDER_HOOK;
     const original = this.originals.get(mesh);
     if (original && mesh.material === clone) mesh.material = original;
     clone.dispose();

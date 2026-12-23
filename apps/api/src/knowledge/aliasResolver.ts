@@ -199,7 +199,7 @@ export function lateralityOfSide(side: Side | null): Laterality | undefined {
 
 const itemsByBaseCache = new WeakMap<Catalog, Map<string, CatalogItem[]>>();
 
-function itemsByBase(catalog: Catalog): Map<string, CatalogItem[]> {
+export function itemsByBase(catalog: Catalog): Map<string, CatalogItem[]> {
   let table = itemsByBaseCache.get(catalog);
   if (table === undefined) {
     table = new Map();

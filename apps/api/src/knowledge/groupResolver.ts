@@ -23,6 +23,7 @@
 import type { Catalog } from "../glbCatalog.js";
 import type { QueryAnalysis, QueryPhrase, Side } from "../queryAnalysis.js";
 import type { AliasIndex } from "./aliasIndex.js";
+import { itemsByBase } from "./aliasResolver.js";
 import { aliasKey, isGenericKey } from "./aliasText.js";
 import type { Group } from "./buildGroups.js";
 import type { GroupIndex } from "./groupIndex.js";
@@ -158,6 +159,23 @@ function findScopedGroups(phrase: QueryPhrase, catalog: Catalog, groups: GroupIn
   return null;
 }
 
+/**
+ * A reading of a phrase (exact, same words, misspelling), with the groups that are named after a raw structure of the model reduced to
+ * that structure. Z-Anatomy files a structure's branches and the muscles it supplies under a group of the
+ * structure's own name ("Sciatic nerve"); a foreign or lay name of the structure (an alias) designates the
+ * structure itself, exactly as its English raw name does (see the entity check of `findGroups`), never that whole
+ * family. The structure's raw names are the group's scope; any other group stays whole.
+ */
+function ownStructures(method: GroupMatchMethod, found: Group[], catalog: Catalog): Found {
+  const table = itemsByBase(catalog);
+  const scoped = new Map<string, readonly string[]>();
+  for (const group of found) {
+    const own = table.get(group.name);
+    if (own !== undefined && own.length > 0) scoped.set(group.id, own.map((item) => item.name));
+  }
+  return scoped.size === 0 ? { method, groups: found } : { method, groups: found, scoped };
+}
+
 function findGroups(phrase: QueryPhrase, catalog: Catalog, groups: GroupIndex, aliasIndex?: AliasIndex): Found | null {
   const corrected = catalog.correctPhrase(phrase);
   const texts = spellings(corrected.concepts);
@@ -174,11 +192,11 @@ function findGroups(phrase: QueryPhrase, catalog: Catalog, groups: GroupIndex, a
     return lay.length > 0 && !entity.some((item) => members.has(item.name)) ? { method: "exact", groups: lay } : null;
   }
   const exact = firstFound(texts, (text) => groups.find(text, aliasIndex, false));
-  if (exact.length > 0) return { method: "exact", groups: exact };
+  if (exact.length > 0) return ownStructures("exact", exact, catalog);
   const prefix = firstFound(texts, (text) => groups.find(text, aliasIndex, true));
   if (prefix.length > 0) return { method: "prefix", groups: prefix };
   const sameWords = firstFound(texts, (text) => groups.findByWords(text, aliasIndex));
-  if (sameWords.length > 0) return { method: "words", groups: sameWords };
+  if (sameWords.length > 0) return ownStructures("words", sameWords, catalog);
   const head = findHeadGroups(phrase, catalog, groups, aliasIndex);
   if (head.length > 0) return { method: "head", groups: head };
   const bare = findWithoutCategoryNoun(phrase, catalog, groups, aliasIndex);
@@ -187,7 +205,7 @@ function findGroups(phrase: QueryPhrase, catalog: Catalog, groups: GroupIndex, a
   if (scoped !== null) return scoped;
   const typed = phrase.concepts.map((concept) => concept[0] ?? "").join(" ");
   const fuzzy = groups.fuzzyFind(typed, aliasIndex);
-  return fuzzy.length > 0 ? { method: "fuzzy", groups: fuzzy } : null;
+  return fuzzy.length > 0 ? ownStructures("fuzzy", fuzzy, catalog) : null;
 }
 
 /** Members of the side asked for; neutral members belong to both sides and stay. */
