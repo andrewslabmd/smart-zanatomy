@@ -8,6 +8,8 @@ import { parseCli } from "./cli.js";
 describe("buildSafeEnv", () => {
   const host = {
     HOME: "/Users/x",
+    USER: "x",
+    LOGNAME: "x",
     PATH: "/usr/bin",
     TMPDIR: "/tmp/x",
     LANG: "en_US.UTF-8",

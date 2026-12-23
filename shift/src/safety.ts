@@ -4,8 +4,8 @@
  * - a transient / rate-limit error detector with exponential backoff.
  */
 
-/** The only host variables a child worker may inherit. */
-export const ENV_ALLOWLIST = ["HOME", "PATH", "TMPDIR", "LANG", "TERM"] as const;
+/** The only host variables a child worker may inherit (USER/LOGNAME are required for macOS Keychain lookup by claude/tirion). */
+export const ENV_ALLOWLIST = ["HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG", "TERM"] as const;
 
 const SECRET_SUFFIXES = ["_API_KEY", "_APIKEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASSWD", "_CREDENTIALS"];
 const SECRET_PREFIXES = ["SONAR", "OPENAI", "ANTHROPIC", "GITHUB_", "GH_", "AWS_", "GOOGLE_", "AZURE_", "NPM_"];
