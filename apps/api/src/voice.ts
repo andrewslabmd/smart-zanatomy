@@ -69,7 +69,19 @@ export async function createRealtimeVoiceSession(
         session: {
           type: "realtime",
           model,
-          audio: { output: { voice } },
+          audio: {
+            input: {
+              noise_reduction: { type: "near_field" },
+              turn_detection: {
+                type: "server_vad",
+                threshold: 0.75,
+                prefix_padding_ms: 300,
+                silence_duration_ms: 600,
+                interrupt_response: true,
+              },
+            },
+            output: { voice },
+          },
           instructions: VOICE_INSTRUCTIONS,
           tools: [VOICE_TOOL],
           tool_choice: "auto",

@@ -149,7 +149,9 @@ async function connect(resources: VoiceResources, hooks: ConnectHooks): Promise<
   };
   const session = await postVoiceSession();
   guard();
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  });
   resources.stream = stream;
   guard();
 
