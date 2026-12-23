@@ -9,6 +9,29 @@ import type { Intent, QueryAnalysis, QueryPhrase } from "./queryAnalysis.js";
 /** A phrase that would select more raw names than this is too generic to act on without the model. */
 export const MAX_NAMES_PER_PHRASE = 60;
 
+/**
+ * Several structures asked on one side only are framed from that side. Seen from the front, a deep structure
+ * ("the brachialis on the right arm") hides behind a neighbour of the same list; the camera of its own side
+ * looks at the whole list without crossing the body. Applies when the request is a showing request, at least
+ * two structures are named, every one carries the same side, and the last framing command selects raw names
+ * of that side only. Never replaces a view the commands already set.
+ */
+export function withSideView(commands: readonly SceneCommand[], analysis: QueryAnalysis): SceneCommand[] {
+  const unchanged = [...commands];
+  if (analysis.phrases.length < 2 || commands.some((command) => command.type === "set_view")) return unchanged;
+  const side = analysis.phrases[0]?.side ?? null;
+  if (side === null || analysis.phrases.some((phrase) => phrase.side !== side)) return unchanged;
+  // One plain showing verb for the whole request; a part of an earlier structure ("its motor root") is not a list entry.
+  const plainList = analysis.phrases.every(
+    (phrase) => (phrase.intent ?? analysis.intent) === "focus" && (phrase.context === undefined || phrase.context.length === 0),
+  );
+  if (analysis.intent !== "focus" || !plainList) return unchanged;
+  const framing = commands.filter((command) => command.type === "isolate" || command.type === "focus" || command.type === "fade_others");
+  const last = framing[framing.length - 1];
+  if (last === undefined || !hasNames(last) || !last.names.every((name) => sideOfRawName(name) === side)) return unchanged;
+  return [...commands, { type: "set_view", preset: side === "r" ? "right" : "left" }];
+}
+
 /** Whether raw names cover both the left and the right side of a structure. */
 export function coversBothSides(names: readonly string[]): boolean {
   const sides = new Set(names.map((name) => sideOfRawName(name)));

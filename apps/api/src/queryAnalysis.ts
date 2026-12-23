@@ -792,6 +792,32 @@ function refersBack(
   return group.sides.size > 0 && !group.bilateral && [...phrase.sides].every((side) => !group.sides.has(side));
 }
 
+/**
+ * Prepositions that locate a structure ("... on the right arm", "... of the left leg", "... del brazo derecho"):
+ * a side said after one of them locates the whole list of structures before it, not only the last one.
+ */
+const LOCATIVE_WORDS = new Set([
+  "on", "of", "in", "at", "over", "within", "en", "sobre", "de", "del", "dentro", "du", "sur", "dans", "auf", "im",
+  "am", "no", "na", "nel", "nella", "sul", "sulla", "di", "da", "do",
+]);
+
+function isSideWord(token: string): boolean {
+  if (sideOfToken(token) !== null) return true;
+  return !STOP_WORDS.has(token) && !matchesAny(token) && fuzzySideOfToken(token) !== null;
+}
+
+/**
+ * True when the side of a clause is said as a location of the structure(s) named before it: a locative
+ * preposition that follows an entity word and precedes the side word ("the brachialis on the right arm").
+ * A side before the entity ("the left femur") belongs to that entity alone.
+ */
+function hasTrailingLocation(tokens: readonly string[]): boolean {
+  const firstEntity = tokens.findIndex((token) => !isNonEntityWord(token) && !LOCATIVE_WORDS.has(token) && !isSideWord(token));
+  if (firstEntity < 0) return false;
+  const locative = tokens.findIndex((token, position) => position > firstEntity && LOCATIVE_WORDS.has(token));
+  return locative > firstEntity && tokens.slice(locative + 1).some(isSideWord);
+}
+
 /** Adds sides to an entity group: one side keeps the filter, both sides (or a both-sides word) remove it. */
 function widenGroup(group: EntityGroup, sides: ReadonlySet<Side>): void {
   for (const side of sides) group.sides.add(side);
@@ -812,6 +838,9 @@ export function analyseQuery(message: string): QueryAnalysis {
   // Sides named in a phrase without any structure ("left and right femur") belong to the next structure.
   const pending = new Set<Side>();
   let pendingBilateral = false;
+  // Entity groups of the current request that name no side yet (see `hasTrailingLocation`).
+  const unsided: EntityGroup[] = [];
+  let previousIntent: Intent | null = null;
   const clauses: Clause[] = splitPhrases(entityText(message, intent)).map((tokens) => ({ tokens, phrase: analysePhrase(tokens) }));
   for (const [position, clause] of clauses.entries()) {
     const { tokens, phrase } = clause;
@@ -855,6 +884,17 @@ export function analyseQuery(message: string): QueryAnalysis {
       phrases.push(entry);
     }
     group = { entries, sides: groupSides, bilateral, intent: phraseIntent };
+    // A side that locates the entity ("A and B on the right arm") also applies to the earlier entities of the
+    // same request that have no side of their own; a clause with another verb starts a new request.
+    const ownIntent = detectIntent(tokens.filter((token) => !ONLY_WORDS.has(token)));
+    if (ownIntent !== null && ownIntent !== previousIntent) unsided.length = 0;
+    previousIntent = ownIntent ?? previousIntent;
+    if (side !== null && !phrase.anaphoric && hasTrailingLocation(tokens)) {
+      for (const earlier of unsided) widenGroup(earlier, groupSides);
+      unsided.length = 0;
+    } else if (groupSides.size === 0 && !bilateral) {
+      unsided.push(group);
+    }
   }
   return { intent, phrases };
 }

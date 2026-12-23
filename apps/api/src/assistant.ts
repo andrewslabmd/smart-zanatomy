@@ -19,9 +19,11 @@ import {
   planDeterministicCommand,
   restrictToGrounded,
   solidifyFocus,
+  withSideView,
 } from "./deterministicCommand.js";
 import type { Catalog, CatalogItem } from "./glbCatalog.js";
 import { loadAliasIndex, type AliasIndex } from "./knowledge/aliasIndex.js";
+import { parseLaterality, sideOfRawName } from "./knowledge/laterality.js";
 import { resolveAliasItems } from "./knowledge/aliasResolver.js";
 import { loadGroupIndex, type GroupIndex } from "./knowledge/groupIndex.js";
 import { resolveGroups, type GroupResolution, type ResolvedGroup } from "./knowledge/groupResolver.js";
@@ -299,8 +301,12 @@ export function gatherCandidates(
     if (picked.size >= limit) break;
     picked.set(item.name, item);
   }
+  // Plain term candidates know no laterality: a request naming one side (and only one) never offers the other.
+  const requested = parseLaterality(message).laterality;
+  const oppositeSide = requested === "left" ? "r" : requested === "right" ? "l" : null;
   for (const item of catalog.candidates(extractTerms(message), MAX_CANDIDATES)) {
     if (picked.size >= limit) break;
+    if (oppositeSide !== null && sideOfRawName(item.name) === oppositeSide) continue;
     picked.set(item.name, item);
   }
   return [...picked.values()];
@@ -354,12 +360,13 @@ export async function handleChat(
       planDeterministicCommand(analysis, catalog, groups) ??
       planAliasCommand(analysis, request.message, catalog, knowledge.aliases);
     if (plan !== null && plan.commands.every(hasNames)) {
+      const planned = withSideView(plan.commands, analysis);
       return {
         status: 200,
         body: {
           reply: plan.reply,
-          commands: plan.commands,
-          matchedRawNames: namesOf(plan.commands),
+          commands: planned,
+          matchedRawNames: namesOf(planned),
           unmatchedNames: resolved.unmatchedNames,
         },
       };
@@ -369,7 +376,7 @@ export async function handleChat(
   const grounded = groundedNames(analysis, catalog, groups);
   const restricted = grounded === null ? resolved.commands : restrictToGrounded(resolved.commands, grounded);
   // A command on any member of a resolved group carries every member of it.
-  const commands = solidifyFocus(expandToGroups(restricted, groups), analysis, groups, catalog);
+  const commands = withSideView(solidifyFocus(expandToGroups(restricted, groups), analysis, groups, catalog), analysis);
   return {
     status: 200,
     body: {

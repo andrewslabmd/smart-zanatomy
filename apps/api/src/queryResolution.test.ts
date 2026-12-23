@@ -148,10 +148,10 @@ describe("Catalog phrase matching", () => {
   it("puts fully matching names first among the prompt candidates", () => {
     const names = gatherCandidates("focus on the right superior temporal gyrus", catalog).map((item) => item.name);
     expect(names[0]).toBe("Superior temporal gyrus (Lateral part).r");
-    expect(names).toContain("Superior temporal gyrus (Lateral part).l");
-    expect(names.indexOf("Superior temporal gyrus (Lateral part).r")).toBeLessThan(
-      names.indexOf("Inferior temporal gyrus.l"),
-    );
+    // A request naming the right side never offers left-side raw names.
+    expect(names).not.toContain("Superior temporal gyrus (Lateral part).l");
+    expect(names).not.toContain("Inferior temporal gyrus.l");
+    expect(names).toContain("Inferior temporal gyrus.r");
   });
 
   it("finds candidates for non-English requests", () => {
