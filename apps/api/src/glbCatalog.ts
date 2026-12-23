@@ -1,5 +1,6 @@
 import { open } from "node:fs/promises";
 import { z } from "zod";
+import { normalizeText, type QueryPhrase, type Side } from "./queryAnalysis.js";
 
 const GLB_MAGIC = 0x46546c67; // "glTF"
 const GLB_VERSION = 2;
@@ -106,6 +107,54 @@ function rankMatch(lowerName: string, term: string): number | null {
 interface IndexedItem {
   item: CatalogItem;
   lower: string;
+  /** Accent-free lower-case words of the whole name (annotations in brackets included). */
+  words: readonly string[];
+  /** Words outside any bracket; a name made only of an annotation keeps all its words. */
+  coreWords: readonly string[];
+  /** Laterality: the `.l` / `.r` suffix or a single "left" / "right" word; null when neutral or ambiguous. */
+  side: Side | null;
+}
+
+const NAME_FILLER = new Set(["of", "the", "and", "to", "with", "in", "left", "right"]);
+
+function splitWords(text: string): string[] {
+  return normalizeText(text)
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word.length > 0);
+}
+
+function indexName(item: CatalogItem): IndexedItem {
+  const suffix = /\.([lr])$/i.exec(item.name)?.[1]?.toLowerCase();
+  const base = item.name.replace(/\.[a-z]$/i, "");
+  const words = splitWords(base);
+  const core = splitWords(base.replace(/[([][^)\]]*[)\]]?/g, " "));
+  let side: Side | null = suffix === "l" || suffix === "r" ? suffix : null;
+  if (side === null) {
+    const hasLeft = words.includes("left");
+    const hasRight = words.includes("right");
+    if (hasLeft !== hasRight) side = hasLeft ? "l" : "r";
+  }
+  return { item, lower: item.name.toLowerCase(), words, coreWords: core.length > 0 ? core : words, side };
+}
+
+/** A query alternative matches a name word at the word start; very short alternatives need the whole word. */
+function wordMatches(word: string, alternative: string): boolean {
+  if (alternative.length <= 3) return word === alternative || word === `${alternative}s`;
+  return word.startsWith(alternative);
+}
+
+function conceptMatches(words: readonly string[], concept: readonly string[]): boolean {
+  return words.some((word) => concept.some((alternative) => wordMatches(word, alternative)));
+}
+
+export interface PhraseHit {
+  item: CatalogItem;
+  /** Number of the phrase's concepts found in the name. */
+  matched: number;
+  /** Name words (outside brackets) that no concept explains; 0 means the name is just the entity asked for. */
+  extra: number;
+  /** The name carries the phrase's laterality explicitly (false for neutral names). */
+  sameSide: boolean;
 }
 
 export class Catalog {
@@ -114,7 +163,7 @@ export class Catalog {
 
   constructor(readonly items: readonly CatalogItem[]) {
     this.names = new Set(items.map((item) => item.name));
-    this.indexed = items.map((item) => ({ item, lower: item.name.toLowerCase() }));
+    this.indexed = items.map(indexName);
   }
 
   get size(): number {
@@ -141,6 +190,58 @@ export class Catalog {
     }
     const matches = this.rankedMatches(term);
     return { total: matches.length, items: matches.slice(0, limit) };
+  }
+
+  /**
+   * Scores every raw name against one entity phrase (concepts + laterality). Names of the opposite
+   * side are excluded. Best first: more concepts, explicit side, fewer unexplained words, shorter name.
+   */
+  matchPhrase(phrase: QueryPhrase): PhraseHit[] {
+    const hits: PhraseHit[] = [];
+    for (const entry of this.indexed) {
+      if (phrase.side !== null && entry.side !== null && entry.side !== phrase.side) continue;
+      const matched = phrase.concepts.filter((concept) => conceptMatches(entry.words, concept)).length;
+      if (matched === 0) continue;
+      const extra = entry.coreWords.filter(
+        (word) => !NAME_FILLER.has(word) && word.length > 1 && !phrase.concepts.some((concept) => conceptMatches([word], concept)),
+      ).length;
+      hits.push({ item: entry.item, matched, extra, sameSide: phrase.side !== null && entry.side === phrase.side });
+    }
+    hits.sort(
+      (a, b) =>
+        b.matched - a.matched ||
+        Number(b.sameSide) - Number(a.sameSide) ||
+        a.extra - b.extra ||
+        a.item.name.length - b.item.name.length,
+    );
+    return hits;
+  }
+
+  /**
+   * The raw names a phrase unambiguously designates: every concept present and the laterality respected.
+   * Prefers names that are exactly the entity (no unexplained words). Returns [] when nothing fits or
+   * when the phrase is so generic that it would select more than `maxItems` names.
+   */
+  resolvePhrase(phrase: QueryPhrase, maxItems: number): CatalogItem[] {
+    if (phrase.concepts.length === 0) return [];
+    const complete = this.matchPhrase(phrase).filter((hit) => hit.matched === phrase.concepts.length);
+    const sided = complete.some((hit) => hit.sameSide) ? complete.filter((hit) => hit.sameSide) : complete;
+    const direct = sided.filter((hit) => hit.extra === 0);
+    const chosen = direct.length > 0 ? direct : sided;
+    return chosen.length > maxItems ? [] : chosen.map((hit) => hit.item);
+  }
+
+  /** Best raw names for the given phrases, an equal share per phrase, fully matching names first. */
+  candidatesForPhrases(phrases: readonly QueryPhrase[], maxTotal: number): CatalogItem[] {
+    if (phrases.length === 0) return [];
+    const perPhrase = Math.max(12, Math.floor(maxTotal / phrases.length));
+    const picked = new Map<string, CatalogItem>();
+    for (const phrase of phrases) {
+      for (const hit of this.matchPhrase(phrase).slice(0, perPhrase)) {
+        picked.set(hit.item.name, hit.item);
+      }
+    }
+    return [...picked.values()].slice(0, maxTotal);
   }
 
   /** Top candidate raw names for a set of lower-case terms, spread across the terms. */

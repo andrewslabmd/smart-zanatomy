@@ -5,12 +5,15 @@ import { join } from "node:path";
 import { z } from "zod";
 import {
   assistantOutputSchema,
+  hasNames,
   resolveCommands,
   type AssistantOutput,
   type ChatRequest,
   type ChatResponse,
 } from "./commands.js";
-import type { Catalog } from "./glbCatalog.js";
+import { planDeterministicCommand } from "./deterministicCommand.js";
+import type { Catalog, CatalogItem } from "./glbCatalog.js";
+import { analyseQuery, normalizeText } from "./queryAnalysis.js";
 
 /** Sends a prompt to the model over stdin and resolves with the model's text answer. */
 export type ClaudeRunner = (prompt: string) => Promise<string>;
@@ -29,7 +32,7 @@ const STOP_WORDS = new Set([
 /** Meaningful lower-case terms: length >= 3, de-duplicated, stop words removed, simple plural stems added. */
 export function extractTerms(message: string): string[] {
   const terms = new Set<string>();
-  for (const word of message.toLowerCase().split(/[^a-z0-9]+/)) {
+  for (const word of normalizeText(message).split(/[^a-z0-9]+/)) {
     if (word.length < 3 || STOP_WORDS.has(word)) continue;
     terms.add(word);
     if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss")) {
@@ -206,8 +209,20 @@ function failure(status: number, modelError: string): ChatOutcome {
   return { status, body: { reply: "", commands: [], matchedRawNames: [], unmatchedNames: [], modelError } };
 }
 
+/** Phrase-aware candidates (language and laterality aware) first, then the plain per-term candidates. */
+export function gatherCandidates(message: string, catalog: Catalog): CatalogItem[] {
+  const analysis = analyseQuery(message);
+  const picked = new Map<string, CatalogItem>();
+  for (const item of catalog.candidatesForPhrases(analysis.phrases, MAX_CANDIDATES)) picked.set(item.name, item);
+  for (const item of catalog.candidates(extractTerms(message), MAX_CANDIDATES)) {
+    if (picked.size >= MAX_CANDIDATES) break;
+    picked.set(item.name, item);
+  }
+  return [...picked.values()];
+}
+
 export async function handleChat(request: ChatRequest, catalog: Catalog, runner: ClaudeRunner): Promise<ChatOutcome> {
-  const candidates = catalog.candidates(extractTerms(request.message), MAX_CANDIDATES);
+  const candidates = gatherCandidates(request.message, catalog);
   const candidateNames = new Set(candidates.map((item) => item.name));
   // Names already selected in the scene stay available so "hide it" style requests work.
   for (const name of request.sceneState?.selectedNames ?? []) {
@@ -229,6 +244,21 @@ export async function handleChat(request: ChatRequest, catalog: Catalog, runner:
   }
 
   const resolved = resolveCommands(output.commands, catalog.names);
+  if (resolved.commands.length === 0) {
+    // The model produced nothing usable (no command, or only invented names): fall back to the catalog.
+    const plan = planDeterministicCommand(analyseQuery(request.message), catalog);
+    if (plan !== null && hasNames(plan.command)) {
+      return {
+        status: 200,
+        body: {
+          reply: plan.reply,
+          commands: [plan.command],
+          matchedRawNames: plan.command.names,
+          unmatchedNames: resolved.unmatchedNames,
+        },
+      };
+    }
+  }
   return {
     status: 200,
     body: {
