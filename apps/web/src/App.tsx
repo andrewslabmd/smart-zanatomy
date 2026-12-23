@@ -13,6 +13,7 @@ import {
   type SceneState,
 } from "./sceneState";
 import { useGlbModel } from "./useGlbModel";
+import { useRealtimeVoice, type VoiceMessage } from "./useRealtimeVoice";
 import { Viewer } from "./Viewer";
 
 const MB = 1024 * 1024;
@@ -54,6 +55,26 @@ export default function App() {
   const pick = useCallback((name: string | null) => {
     setSceneState((state) => selectNames(state, name === null ? [] : [name]));
   }, []);
+
+  // Live voice runs outside React's render cycle: it reads the latest scene through a ref, never a stale closure.
+  const sceneStateRef = useRef(sceneState);
+  useEffect(() => {
+    sceneStateRef.current = sceneState;
+  }, [sceneState]);
+  const getSceneState = useCallback(() => toApiSceneState(sceneStateRef.current), []);
+  const applyVoiceCommands = useCallback((commands: SceneCommand[]) => {
+    setSceneState((state) => applyCommands(state, commands));
+  }, []);
+  const addVoiceMessage = useCallback((message: VoiceMessage) => {
+    setMessages((list) => [...list, { id: nextMessageId.current++, ...message }]);
+  }, []);
+  const voice = useRealtimeVoice({
+    getSceneState,
+    onCommands: applyVoiceCommands,
+    onVoiceMessage: addVoiceMessage,
+  });
+  const [voiceErrorDismissed, setVoiceErrorDismissed] = useState<string | null>(null);
+  const voiceError = voice.error !== null && voice.error !== voiceErrorDismissed ? voice.error : null;
 
   const selected = sceneState.selectedNames;
   const selectionSummary = describeSelection(selected);
@@ -122,6 +143,13 @@ export default function App() {
         pending={pending}
         historyOpen={historyOpen}
         hasSelection={selected.length > 0}
+        voiceStatus={voice.status}
+        voiceError={voiceError}
+        onToggleVoice={() => {
+          setVoiceErrorDismissed(null);
+          voice.toggle();
+        }}
+        onDismissVoiceError={() => setVoiceErrorDismissed(voice.error)}
         onToggleHistory={() => setHistoryOpen((value) => !value)}
         onCloseHistory={() => setHistoryOpen(false)}
         onSend={(text) => void send(text)}

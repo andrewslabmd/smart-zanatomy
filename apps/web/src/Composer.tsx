@@ -1,6 +1,7 @@
-import { ArrowUp, Contrast, Eye, Focus, MessageSquare, X } from "lucide-react";
+import { ArrowUp, Contrast, Eye, Focus, MessageSquare, Mic, MicOff, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { describeCommand, type SceneCommand } from "./sceneState";
+import type { VoiceStatus } from "./useRealtimeVoice";
 
 export interface ChatMessage {
   id: number;
@@ -18,6 +19,10 @@ interface ComposerProps {
   pending: boolean;
   historyOpen: boolean;
   hasSelection: boolean;
+  voiceStatus: VoiceStatus;
+  voiceError: string | null;
+  onToggleVoice: () => void;
+  onDismissVoiceError: () => void;
   onToggleHistory: () => void;
   onCloseHistory: () => void;
   onSend: (text: string) => void;
@@ -26,8 +31,16 @@ interface ComposerProps {
   onIsolateSelected: () => void;
 }
 
+const VOICE_LABELS: Record<VoiceStatus, string> = {
+  idle: "Start live voice",
+  connecting: "Connecting voice",
+  live: "Stop live voice",
+  error: "Start live voice",
+};
+
 export function Composer(props: ComposerProps) {
-  const { messages, pending, historyOpen, hasSelection } = props;
+  const { messages, pending, historyOpen, hasSelection, voiceStatus, voiceError } = props;
+  const voiceLabel = VOICE_LABELS[voiceStatus];
   const [draft, setDraft] = useState("");
   const transcriptRef = useRef<HTMLDivElement>(null);
 
@@ -85,6 +98,15 @@ export function Composer(props: ComposerProps) {
         </div>
       )}
 
+      {voiceError !== null && (
+        <div className="glass-strong voice-error" role="alert">
+          <span className="voice-error-text">{voiceError}</span>
+          <button type="button" className="voice-error-close" aria-label="Dismiss voice error" title="Dismiss" onClick={props.onDismissVoiceError}>
+            <X size={12} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
       <form className="composer" onSubmit={submit}>
         <input
           className="composer-input"
@@ -128,6 +150,17 @@ export function Composer(props: ComposerProps) {
               onClick={props.onToggleHistory}
             >
               <MessageSquare size={18} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className={voiceStatus === "live" ? "icon-plain voice-live" : "icon-plain"}
+              aria-label={voiceLabel}
+              title={voiceLabel}
+              aria-pressed={voiceStatus === "live"}
+              aria-busy={voiceStatus === "connecting"}
+              onClick={props.onToggleVoice}
+            >
+              {voiceStatus === "live" ? <MicOff size={18} aria-hidden="true" /> : <Mic size={18} aria-hidden="true" />}
             </button>
           </div>
           <button type="submit" className="send" aria-label="Send" title="Send" disabled={pending || draft.trim() === ""}>

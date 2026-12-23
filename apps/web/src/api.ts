@@ -52,4 +52,40 @@ export async function postChat(payload: ChatPayload): Promise<ChatResponse> {
   throw new Error(detail || `Assistant request failed (${res.status})`);
 }
 
+export interface VoiceSessionResponse {
+  clientSecret: string;
+  expiresAt: number | null;
+  model: string;
+}
+
+function isVoiceSession(value: unknown): value is VoiceSessionResponse {
+  return typeof value === "object" && value !== null && typeof (value as { clientSecret?: unknown }).clientSecret === "string";
+}
+
+function errorDetail(body: unknown, fallback: string): string {
+  const detail = typeof body === "object" && body !== null ? (body as { error?: unknown }).error : undefined;
+  return typeof detail === "string" && detail !== "" ? detail : fallback;
+}
+
+/** Asks the API for an ephemeral OpenAI Realtime client secret (the real key never reaches the browser). */
+export async function postVoiceSession(signal?: AbortSignal): Promise<VoiceSessionResponse> {
+  const res = await fetch("/api/voice/session", { method: "POST", signal });
+  const body: unknown = await res.json().catch(() => null);
+  if (res.ok && isVoiceSession(body)) return body;
+  throw new Error(errorDetail(body, `Voice session request failed (${res.status})`));
+}
+
+/** Resolves a spoken scene request to scene commands (same response shape as the chat endpoint). */
+export async function postVoiceCommand(request: string, sceneState: ChatPayload["sceneState"], signal?: AbortSignal): Promise<ChatResponse> {
+  const res = await fetch("/api/voice/command", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ request, sceneState }),
+    signal,
+  });
+  const body: unknown = await res.json().catch(() => null);
+  if (isChatResponse(body)) return body;
+  throw new Error(errorDetail(body, `Voice command failed (${res.status})`));
+}
+
 export type { SceneCommand };

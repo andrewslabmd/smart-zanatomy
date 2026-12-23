@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { emptyCatalog, loadCatalog, type Catalog } from "./glbCatalog.js";
@@ -14,7 +15,20 @@ function resolvePort(): number {
   return Number.isInteger(port) && port > 0 && port < 65536 ? port : 8787;
 }
 
+/** Loads the optional local env file (never logs any value). */
+function loadLocalEnv(): void {
+  const envPath = path.join(REPO_ROOT, ".env");
+  if (existsSync(envPath) && typeof process.loadEnvFile === "function") {
+    try {
+      process.loadEnvFile(envPath);
+    } catch (error) {
+      console.warn("[api] Could not load .env:", error instanceof Error ? error.message : String(error));
+    }
+  }
+}
+
 async function main(): Promise<void> {
+  loadLocalEnv();
   let catalog: Catalog;
   try {
     catalog = await loadCatalog(MODEL_PATH);

@@ -7,6 +7,7 @@ import { z } from "zod";
 import { handleChat, runClaude, type ClaudeRunner } from "./assistant.js";
 import { chatRequestSchema } from "./commands.js";
 import type { Catalog } from "./glbCatalog.js";
+import { createRealtimeVoiceSession, handleVoiceCommand } from "./voice.js";
 
 export const MODEL_ROUTE = "/api/model/z-anatomy-raw.glb";
 const MAX_BODY_BYTES = 256 * 1024;
@@ -19,6 +20,8 @@ export interface ServerOptions {
   /** Absolute path of the raw GLB. */
   modelPath: string;
   runner?: ClaudeRunner;
+  /** Mints the realtime voice client secret; defaults to the OpenAI Realtime GA endpoint. */
+  voiceSession?: typeof createRealtimeVoiceSession;
 }
 
 class HttpError extends Error {
@@ -33,6 +36,11 @@ class HttpError extends Error {
 const catalogQuerySchema = z.object({
   q: z.string().max(200).optional(),
   limit: z.coerce.number().int().min(1).max(1000).default(DEFAULT_CATALOG_LIMIT),
+});
+
+const voiceCommandSchema = z.object({
+  request: z.string().trim().min(1).max(500),
+  sceneState: chatRequestSchema.shape.sceneState,
 });
 
 interface ModelMeta {
@@ -126,6 +134,24 @@ async function serveModel(req: http.IncomingMessage, res: http.ServerResponse, o
   }
 }
 
+async function serveVoiceSession(res: http.ServerResponse, options: ServerOptions): Promise<void> {
+  const apiKey = process.env.OPENAI_API_KEY?.trim() ?? "";
+  if (apiKey === "") {
+    sendJson(res, 503, { error: "OPENAI_API_KEY is not configured in .env" });
+    return;
+  }
+  const createSession = options.voiceSession ?? createRealtimeVoiceSession;
+  try {
+    const session = await createSession(apiKey, {
+      model: process.env.OPENAI_REALTIME_MODEL,
+      voice: process.env.OPENAI_REALTIME_VOICE,
+    });
+    sendJson(res, 200, session, { "Cache-Control": "no-store" });
+  } catch (error) {
+    sendJson(res, 502, { error: error instanceof Error ? error.message : "Voice session request failed" });
+  }
+}
+
 async function route(req: http.IncomingMessage, res: http.ServerResponse, options: ServerOptions): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   const method = req.method ?? "GET";
@@ -174,6 +200,22 @@ async function route(req: http.IncomingMessage, res: http.ServerResponse, option
         return;
       }
       const outcome = await handleChat(parsed.data, options.catalog, runner);
+      sendJson(res, outcome.status, outcome.body);
+      return;
+    }
+    case "/api/voice/session": {
+      if (method !== "POST") throw new HttpError(405, "Method not allowed");
+      await serveVoiceSession(res, options);
+      return;
+    }
+    case "/api/voice/command": {
+      if (method !== "POST") throw new HttpError(405, "Method not allowed");
+      const parsed = voiceCommandSchema.safeParse(await readJsonBody(req));
+      if (!parsed.success) {
+        sendJson(res, 400, { error: "Invalid voice command", issues: parsed.error.issues });
+        return;
+      }
+      const outcome = await handleVoiceCommand(parsed.data.request, parsed.data.sceneState, options.catalog, runner);
       sendJson(res, outcome.status, outcome.body);
       return;
     }
