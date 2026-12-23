@@ -265,6 +265,66 @@ describe("long compound words that merely begin with a glossary stem", () => {
   });
 });
 
+describe("foreign names of bones and limb segments", () => {
+  const boneNames = [
+    "Fibula.l",
+    "Fibula.r",
+    "Head of fibula.r",
+    "Fibularis longus.r",
+    "Tibia.l",
+    "Tibia.r",
+    "Radius.l",
+    "Radius.r",
+    "Ulna.l",
+    "Ulna.r",
+    "Clavicle.l",
+    "Clavicle.r",
+    "Scapula.l",
+    "Scapula.r",
+    "Hyoid bone.s",
+    "Sacrum.s",
+    "Coccyx.s",
+    "Calcaneus.l",
+    "Calcaneus.r",
+  ];
+  const boneCatalog = new Catalog(boneNames.map((name, meshIndex): CatalogItem => ({ name, meshIndex, parentName: null })));
+  const bonePlan = (message: string) => planDeterministicCommand(analyseQuery(message), boneCatalog);
+
+  it.each([
+    ["isole le péroné droit", "isolate", ["Fibula.r"]],
+    ["aisla el peroné izquierdo", "isolate", ["Fibula.l"]],
+    ["mostra il perone destro", "focus", ["Fibula.r"]],
+    ["zeige das wadenbein links", "focus", ["Fibula.l"]],
+    ["muestra el peroné", "focus", ["Fibula.l", "Fibula.r"]],
+    ["cache le tibia gauche", "hide", ["Tibia.l"]],
+    ["muestra el radio derecho", "focus", ["Radius.r"]],
+    ["isole le cubitus gauche", "isolate", ["Ulna.l"]],
+    ["muestra la clavícula derecha", "focus", ["Clavicle.r"]],
+    ["isole l'omoplate gauche", "isolate", ["Scapula.l"]],
+    ["aisla el hioides", "isolate", ["Hyoid bone.s"]],
+    ["muestra el sacro", "focus", ["Sacrum.s"]],
+    ["montre le coccyx", "focus", ["Coccyx.s"]],
+    ["aisla el calcáneo derecho", "isolate", ["Calcaneus.r"]],
+  ])("resolves %s to exact raw names", (message, type, names) => {
+    expect(bonePlan(message)?.command).toEqual({ type, names });
+  });
+
+  it("translates the word and keeps the laterality out of the concepts", () => {
+    const [phrase] = analyseQuery("isole le péroné droit").phrases;
+    expect(phrase?.side).toBe("r");
+    expect(phrase?.concepts).toHaveLength(1);
+    expect(phrase?.concepts[0]).toContain("fibula");
+    expect(sideOfToken("perone")).toBeNull();
+  });
+
+  it("still translates a misspelled foreign bone name and offers exact candidates", () => {
+    expect(bonePlan("isole le peronee droit")?.command).toEqual({ type: "isolate", names: ["Fibula.r"] });
+    const names = gatherCandidates("isole le péroné droit", boneCatalog).map((item) => item.name);
+    expect(names[0]).toBe("Fibula.r");
+    for (const name of names) expect(boneCatalog.names.has(name)).toBe(true);
+  });
+});
+
 describe("misspelled, phonetic and foreign requests", () => {
   const typoNames = [
     "Gastrocnemius.l",
