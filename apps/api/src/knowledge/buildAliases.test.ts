@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AliasIndex, parseAliasData } from "./aliasIndex.js";
-import { aliasKey, isGenericKey, singularVariants, stemWord } from "./aliasText.js";
+import { aliasKey, compareStrings, isGenericKey, singularVariants, stemWord } from "./aliasText.js";
 import { baseOfRawName, buildAliasData, parseTa2, serializeAliasData } from "./buildAliases.js";
 import { LAY_SYNONYMS } from "./laySynonyms.js";
 import { loadAliasIndex } from "./aliasIndex.js";
@@ -88,6 +88,28 @@ describe("text helpers", () => {
     expect(isGenericKey("left")).toBe(true);
     expect(isGenericKey("show left")).toBe(true);
     expect(isGenericKey("patella")).toBe(false);
+  });
+});
+
+describe("compareStrings", () => {
+  it("orders by code unit, independent of locale", () => {
+    expect(compareStrings("a", "b")).toBe(-1);
+    expect(compareStrings("b", "a")).toBe(1);
+    expect(compareStrings("a", "a")).toBe(0);
+    expect(["b", "B", "a", "é"].sort(compareStrings)).toEqual(["B", "a", "b", "é"]);
+  });
+});
+
+describe("annotation stripping", () => {
+  it("drops bracketed annotations without backtracking on unbalanced brackets", () => {
+    const rows = parseTa2(
+      ['"1;Patella (bone);Patella (os);Rotule (os);Rótula;Patela;Rotula;y"', '"2;Patella;Patella;Rotule;Rótula;Patela;Rotula;y"'].join("\n"),
+    );
+    const data = buildAliasData(rows, ["Patella.l"]);
+    expect(Object.keys(data.aliases)).toContain("patella");
+    const started = Date.now();
+    buildAliasData(parseTa2(`"1;Patella;${"(".repeat(20000)};x;x;x;x;y"`), ["Patella.l"]);
+    expect(Date.now() - started).toBeLessThan(2000);
   });
 });
 

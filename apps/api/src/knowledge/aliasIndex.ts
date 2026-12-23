@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { aliasKey } from "./aliasText.js";
+import { aliasKey, compareStrings } from "./aliasText.js";
 import { LAY_SYNONYMS, type LaySynonym } from "./laySynonyms.js";
 
 export const ALIAS_LANGUAGES = ["en", "la", "fr", "es", "pt", "it"] as const;
@@ -77,7 +77,7 @@ export class AliasIndex {
 
   /** Every alias key, in a stable order. */
   keys(): readonly string[] {
-    this.keyList ??= [...this.table.keys()].sort();
+    this.keyList ??= [...this.table.keys()].sort(compareStrings);
     return this.keyList;
   }
 

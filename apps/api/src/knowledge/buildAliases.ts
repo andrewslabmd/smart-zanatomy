@@ -6,7 +6,7 @@
  * generateAliases.ts.
  */
 import { ALIAS_LANGUAGES, type AliasData, type AliasLanguage, type AliasTerm } from "./aliasIndex.js";
-import { aliasKey, isGenericKey, stemWord, wordsOf } from "./aliasText.js";
+import { aliasKey, compareStrings, isGenericKey, stemWord, wordsOf } from "./aliasText.js";
 
 export interface Ta2Row {
   id: string;
@@ -53,7 +53,7 @@ export function baseOfRawName(name: string): string {
 /** Keys a cell can be looked up by: the whole text, and the text without its bracketed annotation. */
 function cellKeys(cell: string): string[] {
   const keys = new Set<string>();
-  for (const text of [cell, cell.replace(/\([^)]*\)/g, " ")]) {
+  for (const text of [cell, cell.replace(/\([^()]*\)/g, " ")]) {
     const key = aliasKey(text);
     if (!isGenericKey(key)) keys.add(key);
   }
@@ -102,13 +102,13 @@ function basesOfTerm(english: string, lookup: BaseLookup): string[] {
   const keys = cellKeys(english);
   for (const key of keys) {
     const exact = lookup.byKey.get(key);
-    if (exact !== undefined) return [...exact].sort();
+    if (exact !== undefined) return [...exact].sort(compareStrings);
   }
   const [wholeKey] = keys;
   if (wholeKey === undefined) return [];
   const mentioning = basesWithWords(wholeKey, lookup);
-  if (wholeKey.includes(" ")) return mentioning.length <= MAX_BASES_PER_TERM ? mentioning.sort() : [];
-  return isWholeOfParts(wholeKey, mentioning) ? mentioning.sort() : [];
+  if (wholeKey.includes(" ")) return mentioning.length <= MAX_BASES_PER_TERM ? mentioning.sort(compareStrings) : [];
+  return isWholeOfParts(wholeKey, mentioning) ? mentioning.sort(compareStrings) : [];
 }
 
 /**
@@ -165,7 +165,7 @@ export function buildAliasData(rows: readonly Ta2Row[], rawNames: readonly strin
     }
   }
   const aliases: Record<string, number[]> = {};
-  for (const key of [...candidates.keys()].sort()) {
+  for (const key of [...candidates.keys()].sort(compareStrings)) {
     const ids = chooseTerms(candidates.get(key) ?? new Map());
     if (ids.length > 0) aliases[key] = ids;
   }

@@ -31,6 +31,12 @@ export function aliasKeyOf(words: readonly string[]): string {
   return words.filter((word) => !FUNCTION_WORDS.has(word)).join(" ");
 }
 
+/** Total order on strings by UTF-16 code units: locale independent, so generated data is reproducible. */
+export function compareStrings(a: string, b: string): number {
+  if (a < b) return -1;
+  return a > b ? 1 : 0;
+}
+
 export function aliasKey(text: string): string {
   return aliasKeyOf(wordsOf(text));
 }
