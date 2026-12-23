@@ -1,5 +1,7 @@
 import { hasNames, type SceneCommand } from "./commands.js";
 import type { Catalog } from "./glbCatalog.js";
+import { resolveAliasItems } from "./knowledge/aliasResolver.js";
+import type { AliasIndex } from "./knowledge/aliasIndex.js";
 import type { Intent, QueryAnalysis } from "./queryAnalysis.js";
 
 /** A phrase that would select more raw names than this is too generic to act on without the model. */
@@ -42,6 +44,11 @@ export function planDeterministicCommand(analysis: QueryAnalysis, catalog: Catal
     }
     for (const item of items) group.names.add(item.name);
   }
+  return planFromGroups(groups);
+}
+
+/** Builds the plan of command groups (one verb, its raw names): the shape shared by every resolver layer. */
+export function planFromGroups(groups: readonly { intent: Intent; names: ReadonlySet<string> }[]): DeterministicPlan | null {
   if (groups.length === 0) return null;
   const commands: SceneCommand[] = [];
   let primary: SceneCommand | null = null;
@@ -96,4 +103,21 @@ export function restrictToGrounded(commands: readonly SceneCommand[], grounded: 
     if (names.length > 0) kept.push({ ...command, names });
   }
   return kept;
+}
+
+/**
+ * The alias layer as a safety net: the request's aliases (any supported language, lay synonyms, misspellings)
+ * resolved to raw catalog names under the verb of the request. Null without a verb or without a resolvable alias.
+ * An alias that would select too many names is too generic to act on and is skipped.
+ */
+export function planAliasCommand(
+  analysis: QueryAnalysis,
+  message: string,
+  catalog: Catalog,
+  index: AliasIndex,
+): DeterministicPlan | null {
+  if (analysis.intent === null) return null;
+  const { items } = resolveAliasItems(message, catalog, index);
+  if (items.length === 0 || items.length > MAX_NAMES_PER_PHRASE) return null;
+  return planFromGroups([{ intent: analysis.intent, names: new Set(items.map((item) => item.name)) }]);
 }

@@ -12,8 +12,10 @@ import {
   type ChatResponse,
   type SceneCommand,
 } from "./commands.js";
-import { groundedNames, planDeterministicCommand, restrictToGrounded } from "./deterministicCommand.js";
+import { groundedNames, planAliasCommand, planDeterministicCommand, restrictToGrounded } from "./deterministicCommand.js";
 import type { Catalog, CatalogItem } from "./glbCatalog.js";
+import { loadAliasIndex } from "./knowledge/aliasIndex.js";
+import { resolveAliasItems } from "./knowledge/aliasResolver.js";
 import { analyseQuery, isNonEntityWord, normalizeText } from "./queryAnalysis.js";
 
 /** Sends a prompt to the model over stdin and resolves with the model's text answer. */
@@ -36,7 +38,7 @@ const MAX_CANDIDATES = 80;
 const STOP_WORDS = new Set([
   "the", "and", "for", "with", "show", "hide", "isolate", "focus", "fade", "everything", "except", "all",
   "only", "others", "other", "please", "can", "you", "what", "where", "how", "does", "this", "that", "from",
-  "about", "tell", "view", "them", "are", "its", "structure", "structures", "zoom", "display", "left", "right",
+  "about", "tell", "view", "them", "are", "its", "structure", "structures", "zoom", "display",
 ]);
 
 /** Meaningful lower-case terms: length >= 3, de-duplicated, stop words removed, simple plural stems added. */
@@ -226,6 +228,11 @@ export function gatherCandidates(message: string, catalog: Catalog): CatalogItem
   const analysis = analyseQuery(message);
   const picked = new Map<string, CatalogItem>();
   for (const item of catalog.candidatesForPhrases(analysis.phrases, MAX_CANDIDATES)) picked.set(item.name, item);
+  // Aliases (other languages, lay synonyms, misspellings) with their laterality resolved.
+  for (const item of resolveAliasItems(message, catalog, loadAliasIndex()).items) {
+    if (picked.size >= MAX_CANDIDATES) break;
+    picked.set(item.name, item);
+  }
   for (const item of catalog.candidates(extractTerms(message), MAX_CANDIDATES)) {
     if (picked.size >= MAX_CANDIDATES) break;
     picked.set(item.name, item);
@@ -267,7 +274,7 @@ export async function handleChat(request: ChatRequest, catalog: Catalog, runner:
   const resolved = resolveCommands(output.commands, catalog.names);
   if (resolved.commands.length === 0) {
     // The model produced nothing usable (no command, or only invented names): fall back to the catalog.
-    const plan = planDeterministicCommand(analysis, catalog);
+    const plan = planDeterministicCommand(analysis, catalog) ?? planAliasCommand(analysis, request.message, catalog, loadAliasIndex());
     if (plan !== null && plan.commands.every(hasNames)) {
       return {
         status: 200,

@@ -140,6 +140,21 @@ function matchesStems(token: string, stems: Stems): boolean {
   return (stems.exact?.includes(token) ?? false) || (stems.prefixes ?? []).some((prefix) => token.startsWith(prefix));
 }
 
+/** True for a word that asks for both sides of a paired structure ("both", "ambos", "bilateral", ...). */
+export function isBilateralToken(token: string): boolean {
+  return matchesStems(token, BILATERAL);
+}
+
+/** True for a word that only names a side or a hemisphere ("side", "lados"): it is no part of a structure's name. */
+export function isSideNoun(token: string): boolean {
+  return SIDE_NOUNS.has(token);
+}
+
+/** True for a word that joins or sequences two clauses ("and", "y", "then", ...). */
+export function isConjunctionToken(token: string): boolean {
+  return CONJUNCTIONS.has(token);
+}
+
 export function sideOfToken(token: string): Side | null {
   if (matchesStems(token, LEFT)) return "l";
   if (matchesStems(token, RIGHT)) return "r";
@@ -697,7 +712,7 @@ function matchesAny(token: string): boolean {
 }
 
 /** Splits a request at commas and conjunctions into entity phrases. */
-function splitPhrases(message: string): string[][] {
+export function splitPhrases(message: string): string[][] {
   const phrases: string[][] = [];
   for (const chunk of normalizeText(message).split(/[,;]+/)) {
     let current: string[] = [];
