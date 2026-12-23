@@ -35,4 +35,7 @@ export interface GroupParts {
 export const GROUP_PARTS: readonly GroupParts[] = [
   // The coronary arteries and cardiac veins are filed under the cardiovascular system, not under the heart.
   { group: "Heart", parts: ["Cardiac vessels"] },
+  // Z-Anatomy's "Larynx" collection holds only the epiglottis: the cartilages, muscles and joints of the larynx are
+  // filed under the skeletal system, the neck muscles and the joints.
+  { group: "Larynx", parts: ["Laryngeal cartilages", "Laryngeal muscles", "Laryngeal joints"] },
 ];

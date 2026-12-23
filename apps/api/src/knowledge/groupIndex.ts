@@ -313,7 +313,9 @@ export class GroupIndex {
   private viaSynonyms(key: string, aliasIndex?: AliasIndex): Group[] {
     const keys = [key, ...this.pluralVariants(key)];
     const found: Group[] = [];
-    for (const synonym of this.synonyms) {
+    // The lay synonyms name English terms; when such a term is the name of a group but no alias term of the data
+    // ("Larynx", "Pharynx", "Large intestine") the alias index cannot resolve it, so the group is read here.
+    for (const synonym of [...this.synonyms, ...this.laySynonyms]) {
       if (synonym.terms.some((term) => keys.includes(aliasKey(term)))) {
         for (const target of synonym.targets) found.push(...this.exact(aliasKey(target)));
       }

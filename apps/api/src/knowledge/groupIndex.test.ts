@@ -6,7 +6,8 @@ import { loadCatalog } from "../glbCatalog.js";
 import { loadAliasIndex } from "./aliasIndex.js";
 import { buildGroupData, parseHierarchyDump, serializeGroupData } from "./buildGroups.js";
 import { EMPTY_GROUP_DATA, GROUP_DATA_PATH, GroupIndex, loadGroupIndex, readGroupData } from "./groupIndex.js";
-import { GROUP_SYNONYMS } from "./groupSynonyms.js";
+import { GROUP_PARTS, GROUP_SYNONYMS } from "./groupSynonyms.js";
+import { LAY_SYNONYMS } from "./laySynonyms.js";
 
 const GLB_PATH = path.join(path.dirname(GROUP_DATA_PATH), "..", "exported", "z-anatomy-raw.glb");
 const dir = mkdtempSync(path.join(os.tmpdir(), "groups-"));
@@ -45,6 +46,13 @@ describe("GroupIndex lookups", () => {
     expect(small.find("thoracic").map((group) => group.id)).toEqual(["thoracic-skeleton"]);
     expect(small.find("zzz unknown")).toEqual([]);
     expect(small.find("   ")).toEqual([]);
+  });
+
+  it("reads a lay synonym whose target is a group the alias data does not know", () => {
+    const lay = new GroupIndex(buildGroupData(dump, names), GROUP_SYNONYMS, [], [{ terms: ["head bone", "headbone"], targets: ["Cranium"] }]);
+    expect(lay.find("head bone", undefined, false).map((group) => group.id)).toEqual(["cranium"]);
+    expect(lay.find("headbones", undefined, false).map((group) => group.id)).toEqual(["cranium"]);
+    expect(small.find("head bone", undefined, false)).toEqual([]);
   });
 
   it("walks the hierarchy", () => {
@@ -129,6 +137,41 @@ describe("generated data/knowledge/groups.json", () => {
   it("every synonym targets a group that exists", () => {
     for (const synonym of GROUP_SYNONYMS) {
       for (const target of synonym.targets) expect(index.byName(target), target).toBeDefined();
+    }
+  });
+
+  it("every part of a whole is a group that exists", () => {
+    for (const { group, parts } of GROUP_PARTS) {
+      expect(index.byName(group), group).toBeDefined();
+      for (const part of parts) expect(index.byName(part), part).toBeDefined();
+    }
+  });
+
+  it("reads every lay synonym that targets a group, even when the data has no alias term for it", () => {
+    const aliasIndex = loadAliasIndex();
+    let checked = 0;
+    for (const synonym of LAY_SYNONYMS) {
+      for (const target of synonym.targets) {
+        const group = index.byName(target);
+        if (group === undefined) continue;
+        for (const term of synonym.terms) {
+          expect(index.find(term, aliasIndex, false).map((found) => found.id), term).toContain(group.id);
+          checked += 1;
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+    expect(index.find("voice box", aliasIndex, false).map((group) => group.name)).toEqual(["Larynx"]);
+  });
+
+  it("a whole larynx is its cartilages, muscles and joints, not the epiglottis alone", () => {
+    const larynx = index.byName("Larynx");
+    const whole = larynx === undefined ? [] : index.wholeMembers(larynx);
+    expect(larynx?.members).toEqual(["Epiglottis"]);
+    for (const part of ["Laryngeal cartilages", "Laryngeal muscles", "Laryngeal joints"]) {
+      const members = index.byName(part)?.members ?? [];
+      expect(members.length, part).toBeGreaterThan(0);
+      for (const member of members) expect(whole, member).toContain(member);
     }
   });
 

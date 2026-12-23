@@ -10,6 +10,7 @@ import { buildGroupData, parseHierarchyDump } from "./buildGroups.js";
 import { GROUP_DATA_PATH, GroupIndex, loadGroupIndex } from "./groupIndex.js";
 import { resolveGroups } from "./groupResolver.js";
 import { GROUP_SYNONYMS } from "./groupSynonyms.js";
+import { LAY_SYNONYMS } from "./laySynonyms.js";
 
 const MANY = Array.from({ length: 150 }, (_, index) => `Hand bone ${String(index).padStart(3, "0")}.l`);
 const NAMES = [
@@ -246,5 +247,46 @@ describe("the real model", () => {
     expect(names("muestra el cráneo")).toHaveLength(realGroups.byName("Cranium")?.members.length ?? -1);
     expect(names("show the femor").sort()).toEqual(["Femur.l", "Femur.r"]);
     for (const name of names("show the skull")) expect(real.names.has(name)).toBe(true);
+  });
+
+  it.skipIf(!existsSync(glb))("every lay or clinical synonym of a group resolves to names of that group, raw names only", async () => {
+    const real = await loadCatalog(glb);
+    const realGroups = loadGroupIndex();
+    let checked = 0;
+    for (const synonym of LAY_SYNONYMS) {
+      for (const target of synonym.targets) {
+        const group = realGroups.byName(target);
+        if (group === undefined) continue;
+        const whole = realGroups.wholeMembers(group).filter((name) => real.names.has(name));
+        for (const term of synonym.terms) {
+          for (const verb of ["show the", "isolate the", "focus on the"]) {
+            const analysis = analyseQuery(`${verb} ${term}`);
+            const plan = planDeterministicCommand(analysis, real, resolveGroups(analysis, real, realGroups, aliases));
+            const planned = [...new Set(plan?.commands.flatMap((command) => ("names" in command ? command.names : [])))];
+            expect(planned.length, `${verb} ${term}`).toBeGreaterThan(0);
+            expect(planned.every((name) => real.names.has(name)), `${verb} ${term}`).toBe(true);
+            // The whole group, or only the raw structure of the group's own name (a lay name of a bone is the bone).
+            const wholeSet = new Set(whole);
+            expect(planned.every((name) => wholeSet.has(name)), `${verb} ${term}`).toBe(true);
+            const ownStructure = whole.some((name) => name === target || name.replace(/\.[lrst]$/, "") === target);
+            if (!ownStructure) expect(planned.length, `${verb} ${term}`).toBe(Math.min(whole.length, MAX_NAMES_PER_COMMAND));
+            checked += 1;
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+  });
+
+  it.skipIf(!existsSync(glb))("a lay name of the larynx designates its cartilages, muscles and joints", async () => {
+    const real = await loadCatalog(glb);
+    const realGroups = loadGroupIndex();
+    const analysis = analyseQuery("show the voice box");
+    const resolution = resolveGroups(analysis, real, realGroups, aliases);
+    expect(resolution.groups.map((group) => group.name)).toEqual(["Larynx"]);
+    for (const part of ["Laryngeal cartilages", "Laryngeal muscles", "Laryngeal joints"]) {
+      for (const member of realGroups.byName(part)?.members ?? []) expect(resolution.names, member).toContain(member);
+    }
+    expect(resolution.names).toContain("Epiglottis");
   });
 });
