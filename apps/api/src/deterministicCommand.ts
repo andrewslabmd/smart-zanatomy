@@ -176,10 +176,10 @@ export function expandToGroups(commands: readonly SceneCommand[], groups: GroupR
 
 /**
  * The raw names of a plain showing request that lists several structures, each exactly the name of some
- * catalog structure ("show the A and the B"), all of them vessels or nerves. Such a list is fully understood,
- * so nothing around it is asked for: it is isolated, where fading the surroundings would leave deep vessels
- * and nerves behind translucent outer tissue. Null for a single structure, for any structure that is not a
- * vessel or nerve, for any phrase that is not exactly understood, for another verb, and for a part of an
+ * catalog structure ("show the A and the B"), all of them deep structures (vessels, nerves, ligaments, ...).
+ * Such a list is fully understood, so nothing around it is asked for: it is isolated, where fading the
+ * surroundings would leave deep structures behind translucent outer tissue. Null for a single structure, for
+ * any structure that is not a deep structure, for any phrase that is not exactly understood, for another verb, and for a part of an
  * earlier structure ("its motor root").
  */
 function exactList(analysis: QueryAnalysis, catalog: Catalog, groups?: GroupResolution): Set<string> | null {
@@ -189,14 +189,18 @@ function exactList(analysis: QueryAnalysis, catalog: Catalog, groups?: GroupReso
   );
   if (!plain) return null;
   const names = groundedNames(analysis, catalog, groups);
-  return names !== null && names.size >= 2 && [...names].every(isConduit) ? names : null;
+  return names !== null && names.size >= 2 && [...names].every(isDeepStructure) ? names : null;
 }
 
-/** Vessels and nerves: thin, deep structures that outer tissue (muscle, fascia, skin) hides when merely faded. */
-const CONDUIT_WORD = /\b(?:arter(?:y|ies)|veins?|nerves?|vessels?|plexus|plexuses|trunks?)\b/i;
+/**
+ * Vessels, nerves and the connective structures of joints (ligaments, tendons, bursae, menisci, capsules): thin,
+ * deep structures that outer tissue (muscle, fascia, skin) hides when merely faded.
+ */
+const DEEP_STRUCTURE_WORD =
+  /\b(?:arter(?:y|ies)|veins?|nerves?|vessels?|plexus|plexuses|trunks?|ligaments?|tendons?|bursae?|menisc(?:us|i)|capsules?)\b/i;
 
-function isConduit(rawName: string): boolean {
-  return CONDUIT_WORD.test(rawName);
+function isDeepStructure(rawName: string): boolean {
+  return DEEP_STRUCTURE_WORD.test(rawName);
 }
 
 /** The exact raw names of a phrase naming a paired structure on both sides; [] for anything else. */

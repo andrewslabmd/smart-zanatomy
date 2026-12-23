@@ -467,6 +467,23 @@ const GLOSSARY: readonly { stems: readonly string[]; en: readonly string[] }[] =
 
 const NORMALIZED_GLOSSARY = GLOSSARY.map(({ stems, en }) => ({ stems: stems.map(normalizeText), en }));
 
+/**
+ * Latin adjective endings (neuter -um, masculine -us, feminine -a) against the English adjectives of the raw
+ * names: "arcuatum" -> "arcuate", "popliteum" -> "popliteal", "opticum" -> "optic".
+ */
+const LATIN_ADJECTIVE_ENDINGS: readonly { endings: readonly string[]; english: string }[] = [
+  { endings: ["atum", "atus", "ata"], english: "ate" },
+  { endings: ["eum", "eus", "ea"], english: "eal" },
+  { endings: ["icum", "ica"], english: "ic" },
+];
+
+function addLatinAdjectiveVariants(word: string, variants: Set<string>): void {
+  for (const { endings, english } of LATIN_ADJECTIVE_ENDINGS) {
+    const ending = endings.find((candidate) => word.endsWith(candidate));
+    if (ending !== undefined && word.length - ending.length >= 3) variants.add(`${word.slice(0, -ending.length)}${english}`);
+  }
+}
+
 /** Simple, language-agnostic plural / Latin-ending variants of a word. */
 export function wordVariants(word: string): string[] {
   const variants = new Set<string>([word]);
@@ -486,6 +503,7 @@ export function wordVariants(word: string): string[] {
   }
   if (word.length > 5 && word.endsWith("aris")) variants.add(word.slice(0, -2));
   if (word.length > 5 && word.endsWith("icus")) variants.add(word.slice(0, -2));
+  addLatinAdjectiveVariants(word, variants);
   if (word.length > 3 && word.endsWith("a")) variants.add(`${word.slice(0, -1)}um`);
   if (word.length > 3 && (word.endsWith("o") || word.endsWith("a") || word.endsWith("e"))) {
     variants.add(word.slice(0, -1));
@@ -825,6 +843,22 @@ function hasTrailingLocation(tokens: readonly string[]): boolean {
   return locative > firstEntity && tokens.slice(locative + 1).some(isSideWord);
 }
 
+/**
+ * True when the side word comes after the entity words of its clause ("... popliteum rechts", "... tibia izquierda"):
+ * a side said after the structure, in the last position, locates the whole list of structures before it that name
+ * no side themselves. A side before the entity ("the left femur") belongs to that entity alone.
+ */
+function hasPostposedSide(tokens: readonly string[]): boolean {
+  const isEntity = (token: string) => !isNonEntityWord(token) && !LOCATIVE_WORDS.has(token) && !isSideWord(token);
+  let lastEntity = -1;
+  tokens.forEach((token, position) => {
+    if (isEntity(token)) lastEntity = position;
+  });
+  if (lastEntity < 0) return false;
+  const firstSide = tokens.findIndex((token) => isSideWord(token));
+  return firstSide > lastEntity && tokens.slice(firstSide).every((token) => !isEntity(token));
+}
+
 /** Adds sides to an entity group: one side keeps the filter, both sides (or a both-sides word) remove it. */
 function widenGroup(group: EntityGroup, sides: ReadonlySet<Side>): void {
   for (const side of sides) group.sides.add(side);
@@ -896,7 +930,7 @@ export function analyseQuery(message: string): QueryAnalysis {
     const ownIntent = detectIntent(tokens.filter((token) => !ONLY_WORDS.has(token)));
     if (ownIntent !== null && ownIntent !== previousIntent) unsided.length = 0;
     previousIntent = ownIntent ?? previousIntent;
-    if (side !== null && !phrase.anaphoric && hasTrailingLocation(tokens)) {
+    if (side !== null && !phrase.anaphoric && (hasTrailingLocation(tokens) || hasPostposedSide(tokens))) {
       for (const earlier of unsided) widenGroup(earlier, groupSides);
       unsided.length = 0;
     } else if (groupSides.size === 0 && !bilateral) {
