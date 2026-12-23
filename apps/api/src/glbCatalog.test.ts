@@ -1,6 +1,7 @@
 import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { makeGroup, makeGroupIndex } from "./__fixtures__/groups.js";
 import { buildGlb, makeTempDir, RAW_NODES, writeFixtureGlb } from "./__fixtures__/buildGlb.js";
 import { Catalog, extractMeshNodes, GlbFormatError, loadCatalog, readGlbJsonChunk } from "./glbCatalog.js";
 
@@ -54,6 +55,30 @@ describe("glbCatalog", () => {
     expect(catalog.search("femur", 10).total).toBe(1);
     expect(catalog.search(undefined, 2)).toMatchObject({ total: 4 });
     expect(catalog.search("bone", 1)).toMatchObject({ total: 2, items: [{ name: "Frontal bone.s" }] });
+  });
+
+  it("expands a group to every exact member present in the catalog, uncapped", () => {
+    const members = Array.from({ length: 300 }, (_, i) => `Part ${i}.s`);
+    const groups = makeGroupIndex([makeGroup({ id: "big", name: "Big group", aliases: ["large set"], members: [...members, "Missing.s"] })]);
+    const catalog = new Catalog(members.map((name, meshIndex) => ({ name, meshIndex, parentName: null })), groups);
+    const [group] = catalog.findGroups("large set");
+    expect(group?.id).toBe("big");
+    expect(catalog.groupMembers(group!)).toEqual(members);
+    expect(catalog.findGroups("nothing like it")).toEqual([]);
+    expect(catalog.withGroups(groups).groups).toBe(groups);
+    expect(new Catalog([]).findGroups("big group")).toEqual([]);
+  });
+
+  it("loads the group index next to the GLB, tolerating a missing groups file", async () => {
+    const glb = writeFixtureGlb(dir);
+    const groupsFile = path.join(dir, "groups.json");
+    const index = makeGroupIndex([makeGroup({ id: "femur", name: "Femur", members: ["Femur.l"] })]);
+    writeFileSync(groupsFile, JSON.stringify(index.data));
+    const withGroups = await loadCatalog(glb, groupsFile);
+    expect(withGroups.findGroups("femur")[0]?.id).toBe("femur");
+    const without = await loadCatalog(glb, path.join(dir, "absent.json"));
+    expect(without.groups.size).toBe(0);
+    expect(without.size).toBe(4);
   });
 
   it("proposes candidate names per term", () => {
