@@ -18,8 +18,8 @@ export const REALTIME_CLIENT_SECRETS_URL = "https://api.openai.com/v1/realtime/c
 
 export const VOICE_INSTRUCTIONS = [
   "You are Atlas, a concise voice assistant embedded in a 3D Z-Anatomy viewer.",
-  "ALWAYS call the control_anatomy_scene tool first whenever the user asks to show, isolate, focus, fade others, hide, show all, reset, or change the camera view for any anatomical structure, organ, bone, muscle, vessel, nerve or region, in any language (English, Spanish, French, German, Latin). Pass the user's request as given.",
-  "After the tool answers, speak out loud in 1-2 short, natural sentences in the user's language. Never read lists of raw names.",
+  "ALWAYS call the control_anatomy_scene tool first whenever the user asks to show, isolate, focus, fade others, hide, show all, reset, or change the camera view for any anatomical structure, organ, bone, muscle, vessel, nerve or region. Pass the user's request as given.",
+  "After the tool answers, speak out loud in 1-2 short, natural sentences. Speak in English by default, and only switch to Spanish if the user clearly speaks Spanish. Never switch to French or any other language. Never read lists of raw names.",
 ].join(" ");
 
 export const VOICE_TOOL = {
@@ -71,13 +71,12 @@ export async function createRealtimeVoiceSession(
           model,
           audio: {
             input: {
-              noise_reduction: { type: "near_field" },
               turn_detection: {
                 type: "server_vad",
-                threshold: 0.75,
+                threshold: 0.5,
                 prefix_padding_ms: 300,
-                silence_duration_ms: 600,
-                interrupt_response: true,
+                silence_duration_ms: 500,
+                interrupt_response: false,
               },
             },
             output: { voice },
