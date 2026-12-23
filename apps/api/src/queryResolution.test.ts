@@ -640,3 +640,79 @@ describe("compound requests: one verb and one selection per clause", () => {
     });
   });
 });
+
+describe("synonyms and qualifiers the raw names do not spell", () => {
+  const raw = [
+    "Adenohypophysis",
+    "Neurohypophysis",
+    "Insula (Subcentral gyrus and ant. and post. sulci*).l",
+    "Insula (Subcentral gyrus and ant. and post. sulci*).r",
+    "Circular sulcus of insula.l",
+    "Circular sulcus of insula.r",
+    "Short head of biceps brachii.l",
+    "Short head of biceps brachii.r",
+    "Biceps brachii.l",
+    "Biceps brachii.r",
+    "Femur.l",
+    "Femur.r",
+    "Middle temporal gyrus.l",
+    "Middle temporal gyrus.r",
+  ];
+  const brain = new Catalog(raw.map((name, meshIndex): CatalogItem => ({ name, meshIndex, parentName: null })));
+  const planBrain = (message: string) => planDeterministicCommand(analyseQuery(message), brain);
+
+  it.each([
+    ["isolate the anterior pituitary", ["Adenohypophysis"]],
+    ["isolate the anterior lobe of the pituitary gland", ["Adenohypophysis"]],
+    ["isole l'hypophyse antérieure", ["Adenohypophysis"]],
+    ["aísla la hipófisis anterior", ["Adenohypophysis"]],
+    ["isola l'ipofisi anteriore", ["Adenohypophysis"]],
+    ["isolate the posterior pituitary", ["Neurohypophysis"]],
+    ["aisla la hipófisis posterior", ["Neurohypophysis"]],
+    ["isolate the pituitary", ["Adenohypophysis", "Neurohypophysis"]],
+    ["aisla la hipófisis", ["Adenohypophysis", "Neurohypophysis"]],
+  ])("reads a compound term as the one raw name that spells it: %s", (message, names) => {
+    const result = planBrain(message);
+    expect(result?.command.type).toBe("isolate");
+    expect([...((result?.command as { names: string[] }).names)].sort()).toEqual(names);
+  });
+
+  it("does not turn a lone qualifier or organ word into a compound", () => {
+    const [phrase] = analyseQuery("isolate the anterior").phrases;
+    expect(brain.resolvePhrase(phrase!, 60)).toEqual([]);
+    const [other] = analyseQuery("isolate the pituitary").phrases;
+    expect(other?.concepts).toHaveLength(1);
+  });
+
+  it.each([
+    ["isolate the short gyri of the left insula", ["Insula (Subcentral gyrus and ant. and post. sulci*).l"]],
+    ["isole les gyrus courts de l'insula gauche", ["Insula (Subcentral gyrus and ant. and post. sulci*).l"]],
+    ["aísla los giros cortos de la ínsula derecha", ["Insula (Subcentral gyrus and ant. and post. sulci*).r"]],
+    ["isolate the long gyri of the insula", [
+      "Insula (Subcentral gyrus and ant. and post. sulci*).l",
+      "Insula (Subcentral gyrus and ant. and post. sulci*).r",
+    ]],
+  ])("drops a qualifier no name carries when the rest designates the structure: %s", (message, names) => {
+    const result = planBrain(message);
+    expect(result?.command.type).toBe("isolate");
+    expect([...((result?.command as { names: string[] }).names)].sort()).toEqual(names);
+    for (const name of names) expect(brain.names.has(name)).toBe(true);
+  });
+
+  it("keeps a qualifier that some name satisfies", () => {
+    const [phrase] = analyseQuery("show the short head of the left biceps brachii").phrases;
+    expect(brain.resolvePhrase(phrase!, 60).map((item) => item.name)).toEqual(["Short head of biceps brachii.l"]);
+  });
+
+  it("never drops a non-qualifier concept, nor treats a relaxed reading as an exact entity", () => {
+    const [missing] = analyseQuery("show the right femur gyrus").phrases;
+    expect(brain.resolvePhrase(missing!, 60)).toEqual([]);
+    const [relaxed] = analyseQuery("show the short gyri of the left insula").phrases;
+    expect(brain.resolvePhrase(relaxed!, 60)).toHaveLength(1);
+    expect(brain.resolveExactEntity(relaxed!, 60)).toEqual([]);
+  });
+
+  it("never relaxes a phrase made only of qualifiers", () => {
+    expect(planBrain("isolate the long anterior")).toBeNull();
+  });
+});

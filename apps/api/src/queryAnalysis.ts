@@ -363,6 +363,9 @@ const GLOSSARY: readonly { stems: readonly string[]; en: readonly string[] }[] =
   { stems: ["medio", "medial", "mediale", "mittl"], en: ["medial", "middle"] },
   { stems: ["lateral", "laterale", "seitlich"], en: ["lateral"] },
   { stems: ["profund", "profond", "profondo", "tief"], en: ["deep"] },
+  // Size qualifiers: raw names spell them in English ("short") or Latin ("brevis").
+  { stems: ["court", "corto", "curto", "corta", "curta", "kurz"], en: ["short", "brevis", "brev"] },
+  { stems: ["long", "largo", "lungo", "comprido", "lang"], en: ["long", "longus", "longissimus"] },
   { stems: ["superficial", "superficiel", "superficiale", "oberflach"], en: ["superficial"] },
   { stems: ["proximal", "prossimale"], en: ["proximal"] },
   { stems: ["distal", "distale"], en: ["distal"] },
@@ -403,7 +406,10 @@ const GLOSSARY: readonly { stems: readonly string[]; en: readonly string[] }[] =
   { stems: ["faringe", "pharynx", "rachen"], en: ["pharynx", "pharyngeal"] },
   { stems: ["amigdal", "amygdale", "tonsilla", "mandeln"], en: ["tonsil", "amygdala"] },
   { stems: ["timo", "thym"], en: ["thymus"] },
-  { stems: ["hipofisis", "hypophys", "ipofisi"], en: ["pituitary", "hypophysis"] },
+  // The pituitary gland is catalogued by its two lobes; "pituitary" alone designates both.
+  { stems: ["hipofis", "hypophys", "ipofisi", "pituitar"], en: ["pituitary", "hypophys", "adenohypophys", "neurohypophys"] },
+  { stems: ["adenohipofis", "adenohypophys", "adenoipofisi"], en: ["adenohypophys"] },
+  { stems: ["neurohipofis", "neurohypophys", "neuroipofisi"], en: ["neurohypophys"] },
   { stems: ["talamo", "thalam"], en: ["thalamus", "thalamic"] },
   { stems: ["hipotalamo", "hypothalam", "ipotalamo"], en: ["hypothalamus"] },
   { stems: ["medula", "moelle", "midollo"], en: ["medulla"] },
@@ -487,6 +493,74 @@ export function fuzzyGlossaryWords(token: string): string[] {
   return [...words];
 }
 
+/**
+ * Qualifier words that narrow a structure without being part of its identity (size, position, orientation).
+ * A concept made of one of them is dropped, as a last resort, when no raw name satisfies the whole phrase.
+ */
+const QUALIFIER_WORDS = new Set([
+  "short", "brevis", "long", "longus", "great", "greater", "small", "lesser", "major", "minor", "big", "large",
+  "anterior", "posterior", "superior", "inferior", "medial", "lateral", "middle", "deep", "superficial",
+  "proximal", "distal", "upper", "lower", "external", "internal", "dorsal", "ventral",
+]);
+
+/** True for a concept that only qualifies a structure ("short", "anterior"), whatever the language it was typed in. */
+export function isQualifierConcept(concept: readonly string[]): boolean {
+  return concept.some((alternative) => QUALIFIER_WORDS.has(alternative));
+}
+
+/**
+ * Multi-word terms that raw names express with one word of their own ("anterior pituitary" is the
+ * adenohypophysis). Every group of `parts` must be met by some token of the phrase; those tokens, and the
+ * `absorbs` words that merely repeat the part's category ("lobe"), are then replaced by one concept.
+ */
+const COMPOUND_TERMS: readonly {
+  parts: readonly (readonly string[])[];
+  absorbs: readonly string[];
+  en: readonly string[];
+}[] = [
+  {
+    parts: [
+      ["anterior", "anterieur", "anteriore", "vorder"],
+      ["pituitar", "hipofis", "hypophys", "ipofisi"],
+    ],
+    absorbs: ["lobe", "lobo", "lobule", "lappen", "gland", "glandula", "glande", "ghiandola", "druse"],
+    en: ["adenohypophys"],
+  },
+  {
+    parts: [
+      ["posterior", "posterieur", "posteriore", "hinter"],
+      ["pituitar", "hipofis", "hypophys", "ipofisi"],
+    ],
+    absorbs: ["lobe", "lobo", "lobule", "lappen", "gland", "glandula", "glande", "ghiandola", "druse"],
+    en: ["neurohypophys"],
+  },
+];
+
+function tokenIsStem(token: string, stem: string): boolean {
+  return stem.length <= 3 ? token === stem : token.startsWith(stem) && stemCoversWord(stem, token);
+}
+
+/** Token positions that make up a compound term, mapped to the concept replacing them (at its first position). */
+function findCompounds(tokens: readonly string[]): { consumed: Set<number>; concepts: Map<number, string[]> } {
+  const consumed = new Set<number>();
+  const concepts = new Map<number, string[]>();
+  for (const term of COMPOUND_TERMS) {
+    const used: number[] = [];
+    for (const stems of term.parts) {
+      const at = tokens.findIndex((token, index) => !consumed.has(index) && !used.includes(index) && stems.some((stem) => tokenIsStem(token, stem)));
+      if (at < 0) break;
+      used.push(at);
+    }
+    if (used.length !== term.parts.length) continue;
+    tokens.forEach((token, index) => {
+      if (!consumed.has(index) && !used.includes(index) && term.absorbs.some((stem) => tokenIsStem(token, stem))) used.push(index);
+    });
+    for (const index of used) consumed.add(index);
+    concepts.set(Math.min(...used), [...term.en]);
+  }
+  return { consumed, concepts };
+}
+
 interface AnalysedPhrase extends QueryPhrase {
   /** Every laterality word met in the phrase (kept even when the phrase has no concept of its own). */
   sides: ReadonlySet<Side>;
@@ -501,7 +575,11 @@ function analysePhrase(tokens: readonly string[]): AnalysedPhrase {
   let anaphoric = false;
   const concepts: string[][] = [];
   const seen = new Set<string>();
-  for (const token of tokens) {
+  const compounds = findCompounds(tokens);
+  for (const [position, token] of tokens.entries()) {
+    const compound = compounds.concepts.get(position);
+    if (compound !== undefined) concepts.push(compound);
+    if (compounds.consumed.has(position)) continue;
     if (PRONOUNS.has(token)) {
       anaphoric = true;
       continue;

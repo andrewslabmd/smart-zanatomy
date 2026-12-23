@@ -2,6 +2,7 @@ import { open } from "node:fs/promises";
 import { z } from "zod";
 import {
   fuzzyGlossaryWords,
+  isQualifierConcept,
   normalizeText,
   phoneticKey,
   typoBudget,
@@ -157,6 +158,15 @@ function conceptMatches(words: readonly string[], concept: readonly string[]): b
   return words.some((word) => concept.some((alternative) => wordMatches(word, alternative)));
 }
 
+function subsetsOfSize(values: readonly number[], size: number): number[][] {
+  if (size === 0) return [[]];
+  const subsets: number[][] = [];
+  values.forEach((value, index) => {
+    for (const rest of subsetsOfSize(values.slice(index + 1), size - 1)) subsets.push([value, ...rest]);
+  });
+  return subsets;
+}
+
 export interface PhraseHit {
   item: CatalogItem;
   /** Number of the phrase's concepts found in the name. */
@@ -297,12 +307,31 @@ export class Catalog {
   private resolveHits(typedPhrase: QueryPhrase, maxItems: number): { items: CatalogItem[]; exact: boolean } {
     const phrase = this.effectivePhrase(typedPhrase);
     if (phrase.concepts.length === 0) return { items: [], exact: false };
-    const complete = this.matchPhrase(phrase).filter((hit) => hit.matched === phrase.concepts.length);
+    const { hits: complete, relaxed } = this.completeHits(phrase);
     const sided = complete.some((hit) => hit.sameSide) ? complete.filter((hit) => hit.sameSide) : complete;
     const direct = sided.filter((hit) => hit.extra === 0);
     const chosen = direct.length > 0 ? direct : sided;
     if (chosen.length > maxItems) return { items: [], exact: false };
-    return { items: chosen.map((hit) => hit.item), exact: direct.length > 0 };
+    return { items: chosen.map((hit) => hit.item), exact: direct.length > 0 && !relaxed };
+  }
+
+  /**
+   * Names satisfying every concept of the phrase. When there are none, qualifier concepts ("short",
+   * "anterior") the catalog does not spell that way are dropped, fewest first, as long as one concept
+   * remains: the structure is then designated by its other words. Never relaxes anything else.
+   */
+  private completeHits(phrase: QueryPhrase): { hits: PhraseHit[]; relaxed: boolean } {
+    const full = this.matchPhrase(phrase).filter((hit) => hit.matched === phrase.concepts.length);
+    if (full.length > 0) return { hits: full, relaxed: false };
+    const qualifiers = phrase.concepts.flatMap((concept, index) => (isQualifierConcept(concept) ? [index] : []));
+    for (let size = 1; size <= Math.min(qualifiers.length, phrase.concepts.length - 1); size++) {
+      for (const dropped of subsetsOfSize(qualifiers, size)) {
+        const kept = phrase.concepts.filter((_, index) => !dropped.includes(index));
+        const hits = this.matchPhrase({ side: phrase.side, concepts: kept }).filter((hit) => hit.matched === kept.length);
+        if (hits.length > 0) return { hits, relaxed: true };
+      }
+    }
+    return { hits: [], relaxed: false };
   }
 
   /**
