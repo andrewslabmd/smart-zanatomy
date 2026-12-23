@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { emptyCatalog, loadCatalog, type Catalog } from "./glbCatalog.js";
+import { createOpenAIRunner } from "./openaiRunner.js";
 import { createAppServer } from "./server.js";
 
 // Same depth from both src/index.ts and dist/index.js: apps/api/<src|dist> -> repo root.
@@ -38,7 +39,13 @@ async function main(): Promise<void> {
   }
 
   const port = resolvePort();
-  createAppServer({ catalog, exportedDir: EXPORTED_DIR, modelPath: MODEL_PATH }).listen(port, HOST, () => {
+  // ASSISTANT_PROVIDER=openai answers text requests with the OpenAI key instead of the local claude CLI.
+  const openaiKey = process.env.OPENAI_API_KEY?.trim() ?? "";
+  const runner =
+    process.env.ASSISTANT_PROVIDER === "openai" && openaiKey !== ""
+      ? createOpenAIRunner(openaiKey, { model: process.env.OPENAI_CHAT_MODEL })
+      : undefined;
+  createAppServer({ catalog, exportedDir: EXPORTED_DIR, modelPath: MODEL_PATH, runner }).listen(port, HOST, () => {
     console.log(`[api] http://${HOST}:${port} — ${catalog.size} raw mesh nodes in catalog`);
   });
 }

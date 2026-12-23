@@ -22,6 +22,23 @@ export interface ServerOptions {
   runner?: ClaudeRunner;
   /** Mints the realtime voice client secret; defaults to the OpenAI Realtime GA endpoint. */
   voiceSession?: typeof createRealtimeVoiceSession;
+  /** Optional usage cap for public deployments; resolves false when the visitor or the day is over its limit. */
+  rateLimiter?: RateLimiter;
+}
+
+export type LimitedRoute = "chat" | "voice";
+export type RateLimiter = (route: LimitedRoute, req: http.IncomingMessage) => Promise<boolean>;
+
+const LIMIT_MESSAGE = "The public demo has reached its usage limit for now. Please try again later.";
+
+async function withinLimit(options: ServerOptions, route: LimitedRoute, req: http.IncomingMessage): Promise<boolean> {
+  if (options.rateLimiter === undefined) return true;
+  try {
+    return await options.rateLimiter(route, req);
+  } catch {
+    // If the limiter itself is unreachable, fail closed: never spend without a cap.
+    return false;
+  }
 }
 
 class HttpError extends Error {
@@ -199,12 +216,20 @@ async function route(req: http.IncomingMessage, res: http.ServerResponse, option
         sendJson(res, 400, { error: "Invalid chat request", issues: parsed.error.issues });
         return;
       }
+      if (!(await withinLimit(options, "chat", req))) {
+        sendJson(res, 429, { error: LIMIT_MESSAGE });
+        return;
+      }
       const outcome = await handleChat(parsed.data, options.catalog, runner);
       sendJson(res, outcome.status, outcome.body);
       return;
     }
     case "/api/voice/session": {
       if (method !== "POST") throw new HttpError(405, "Method not allowed");
+      if (!(await withinLimit(options, "voice", req))) {
+        sendJson(res, 429, { error: LIMIT_MESSAGE });
+        return;
+      }
       await serveVoiceSession(res, options);
       return;
     }
@@ -213,6 +238,10 @@ async function route(req: http.IncomingMessage, res: http.ServerResponse, option
       const parsed = voiceCommandSchema.safeParse(await readJsonBody(req));
       if (!parsed.success) {
         sendJson(res, 400, { error: "Invalid voice command", issues: parsed.error.issues });
+        return;
+      }
+      if (!(await withinLimit(options, "chat", req))) {
+        sendJson(res, 429, { error: LIMIT_MESSAGE });
         return;
       }
       const outcome = await handleVoiceCommand(parsed.data.request, parsed.data.sceneState, options.catalog, runner);
@@ -224,8 +253,11 @@ async function route(req: http.IncomingMessage, res: http.ServerResponse, option
   }
 }
 
-export function createAppServer(options: ServerOptions): http.Server {
-  return http.createServer((req, res) => {
+export type RequestHandler = (req: http.IncomingMessage, res: http.ServerResponse) => void;
+
+/** The app's request handler on its own, for hosts that bring their own HTTP server (serverless functions). */
+export function createRequestHandler(options: ServerOptions): RequestHandler {
+  return (req, res) => {
     route(req, res, options).catch((error: unknown) => {
       if (res.headersSent) {
         res.destroy();
@@ -237,5 +269,9 @@ export function createAppServer(options: ServerOptions): http.Server {
       }
       sendJson(res, 500, { error: "Internal server error" });
     });
-  });
+  };
+}
+
+export function createAppServer(options: ServerOptions): http.Server {
+  return http.createServer(createRequestHandler(options));
 }

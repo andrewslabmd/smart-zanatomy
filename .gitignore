@@ -13,3 +13,6 @@ dist/
 runs/omega-memory.json
 runs/omega-memory.json.key
 runs/screenshots/
+
+.vercel
+.env*.local

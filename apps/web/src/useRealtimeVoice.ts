@@ -3,6 +3,8 @@ import { postVoiceCommand, postVoiceSession, type ChatPayload, type SceneCommand
 
 const REALTIME_CALLS_URL = "https://api.openai.com/v1/realtime/calls";
 const TOOL_NAME = "control_anatomy_scene";
+/** A live voice session ends on its own after this long, so an open tab can't keep spending. */
+export const MAX_VOICE_SESSION_MS = 120_000;
 
 export type VoiceStatus = "idle" | "connecting" | "live" | "error";
 
@@ -261,6 +263,12 @@ export function useRealtimeVoice(options: RealtimeVoiceOptions): RealtimeVoice {
   }, [start, stop]);
 
   useEffect(() => release, [release]);
+
+  useEffect(() => {
+    if (status !== "live") return undefined;
+    const timer = setTimeout(stop, MAX_VOICE_SESSION_MS);
+    return () => clearTimeout(timer);
+  }, [status, stop]);
 
   return { status, error, toggle, stop };
 }

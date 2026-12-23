@@ -1,0 +1,8 @@
+data/raw
+data/exported
+runs
+.env
+.env.*
+**/node_modules
+**/dist
+.omega

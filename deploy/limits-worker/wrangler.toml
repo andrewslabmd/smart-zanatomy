@@ -1,0 +1,9 @@
+name = "smart-zanatomy-limits"
+main = "index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "smart-zanatomy-limits"
+database_id = "2e484e28-24d3-4408-a73b-2e413bced8bb"
