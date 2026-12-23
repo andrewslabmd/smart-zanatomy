@@ -420,6 +420,13 @@ const SHOW_ALL_SCRIPT = `(() => {
   return true;
 })()`;
 
+const CLOSE_CHAT_SCRIPT = `(() => {
+  const button = document.querySelector('button[aria-label="Close chat history"]');
+  if (!button) return false;
+  button.click();
+  return true;
+})()`;
+
 interface PageSnapshot {
   readonly users: number;
   readonly assistants: number;
@@ -505,6 +512,8 @@ async function checkQuery(env: BatchEnv, query: VisualQuery): Promise<VisualChec
     snapshot = await waitForAnswer(page, before, options.signal);
     await sleep(CAMERA_SETTLE_MS, options.signal);
     const settled = await page.evaluate<PageSnapshot>(SNAPSHOT_SCRIPT);
+    await page.evaluate<boolean>(CLOSE_CHAT_SCRIPT);
+    await sleep(300, options.signal);
     writeFileSync(pngPath, await page.screenshotPng());
     const unavailable = snapshot.reply.startsWith(ASSISTANT_UNAVAILABLE);
     const outcome = unavailable
