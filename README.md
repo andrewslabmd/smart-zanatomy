@@ -1,88 +1,102 @@
 # Smart Z-Anatomy
 
-**Smart Z-Anatomy** is a lightweight 3D anatomy viewer with a live **OpenAI Realtime Voice** assistant, built on the untouched **2,886-mesh Z-Anatomy** model. It was upgraded by an autonomous **6h 19m Omega + Tirion overnight shift** (`shift-20261223`).
+A 3D human anatomy atlas you can talk to. Say "show me the heart" or "muestra el corazón" and it isolates exactly those parts of the body, out of almost 3,000 raw Z-Anatomy meshes.
 
-Ask for any structure in text or by voice, in any language ("show the heart", "muestra el corazón"). The viewer isolates, fades, hides or frames the exact raw Z-Anatomy meshes.
+The hard part wasn't the viewer. It was teaching the assistant which meshes make up "the heart", "the brain" or "the femor" (with a typo), in several languages, without renaming anything in the original model. That kind of work is slow trial and error, so I gave it to a team of AI agents and let them run overnight.
 
-## `shift-20261223` Results
+[![Demo video](https://img.shields.io/badge/demo-watch%20on%20YouTube-red)](https://youtu.be/jG7T9OnbxdI)
+[![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=andrewslabmd_smart-zanatomy&metric=alert_status)](https://sonarcloud.io/project/overview?id=andrewslabmd_smart-zanatomy)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-| Metric | Result |
-| --- | --- |
-| Duration | `379.4 min` (`6h 19m`, Dec 23 `03:58 → 10:17 CST`) |
-| Promoted checkpoints | `15` (all SonarQube Cloud `OK`, `0` open issues) · clean rollbacks: `8` |
-| Core layers | Layer 1 (`groups.json`), Layer 2 (multilingual TA2 + aliases), Layer 3 (resolver wiring): **all 3 promoted** |
-| Hardened 25-query Fixed Ruler | **`13/25 → 20/25`** (`80%`, avg F1 `0.585 → 0.873`) |
-| In-loop Visual 3D QA (Chrome SwiftShader WebGL + Claude Sonnet Vision Judge) | **`1/6 → 5/6`**: `heart`, `corazón`, `brain`, `skull`, `femor` pass; `rotator cuff` honestly left failing; `64` frames judged |
-| Unattended stress rounds | `32` rounds · **`249/249` (100%)** unique queries |
-| Resilience | `3` live Claude account rotations (`andrew → mario → andrew → mario`, zero stalls) + `1` clean `--resume` |
-| Tirion headless usage | `80` sessions · `155.8M` tokens · `42.76%` estimated savings (`tirion savings`) |
-| SonarQube Cloud | [`andrewslabmd_smart-zanatomy`](https://sonarcloud.io/project/overview?id=andrewslabmd_smart-zanatomy): `Passed`, `0` open issues, unmodified default gate |
+## Before and after one night
 
-## Quick Start
+Same request, same model. Left is the app before the shift, right is the app the next morning.
 
-Requirements: Node.js 20.12+ (the API loads the optional `.env` with `process.loadEnvFile`), `unzip`, Blender, and the local [`claude`](https://docs.claude.com/en/docs/claude-code) CLI (your existing Claude Code subscription) for the text assistant.
+| Request | Before | After |
+| --- | --- | --- |
+| "show the heart" | <img src="docs/images/before-heart-en.png" width="360" alt="Before: zoomed into a single blurry artery"> | <img src="docs/images/after-heart-en.png" width="360" alt="After: the whole heart, isolated"> |
+| "isolate the brain" | <img src="docs/images/before-brain-en.png" width="360" alt="Before: brain not found"> | <img src="docs/images/after-brain-en.png" width="360" alt="After: the whole brain, isolated"> |
+| "show the skull" | <img src="docs/images/before-skull-en.png" width="360" alt="Before: skull not found"> | <img src="docs/images/after-skull-en.png" width="360" alt="After: the whole skull, isolated"> |
+
+The shift ran for 6 hours 19 minutes without me. In that time it promoted 15 changes, rolled back 8 that didn't hold up, and took my 25-question test from 13 to 20 correct. Every promoted change passed SonarQube Cloud with zero open issues.
+
+## How the night shift works
+
+The shift runs on [Omega](https://github.com/future-agi/omega), Future AGI's agent framework, and every code change goes through [Tirion](https://github.com/tirioncode/tirion), Sonar's coding agent.
+
+Each round, one agent writes new requests the app hasn't seen: other languages, typos, left and right, organ groups. The app answers them, and a second agent opens the real 3D viewer in headless Chrome, takes a screenshot and checks that the right structure is actually visible. A list of names that looks correct isn't enough; if the heart is hidden behind chest muscles, it fails.
+
+When something fails, Tirion writes the fix. Before it's kept, it has to pass the type check, the tests, a secrets scan and SonarQube Cloud. If SonarQube finds issues, Tirion gets the exact rule and line and tries again, up to twice. If it still doesn't pass, the shift rolls back to the last good checkpoint and moves on.
+
+Every finished step is saved to SQLite and Omega's task journal. You can kill the process with `kill -9` and start it again with `--resume`: it skips what's done and retries only the step that was interrupted. When my first Claude account hit its usage limit during the night, the shift switched to my second account on its own and kept going (it did this three times).
+
+The full log is in [`runs/shift-20261223.log`](runs/shift-20261223.log), and the morning report with every before and after screenshot is in [`runs/morning-report.md`](runs/morning-report.md). Download [`runs/morning-report.html`](runs/morning-report.html) for the version with images.
+
+## Run it
+
+You'll need Node.js 20.12 or newer, `unzip`, Blender, and the [`claude`](https://docs.claude.com/en/docs/claude-code) CLI signed in to your Claude subscription (it answers the text requests the fast path can't).
+
+Z-Anatomy isn't committed here, so first download it and export the untouched model:
 
 ```bash
-# 1. Fetch the raw Z-Anatomy files (nothing from Z-Anatomy is committed)
 node scripts/fetch-zanatomy.mjs
 mkdir -p data/raw/extracted
 unzip -o data/raw/Z-Anatomy.zip -d data/raw/extracted
 
-# 2. Export the untouched .blend to data/exported/z-anatomy-raw.glb + raw-inventory.json
 /Applications/Blender.app/Contents/MacOS/Blender --background "<path-to-.blend>" \
   --python scripts/export-raw-glb.py -- \
   data/exported/z-anatomy-raw.glb data/exported/raw-inventory.json
-
-# 3. Run the viewer
-npm install && npm run dev   # API on http://localhost:8787, web on http://localhost:5173
-npm run typecheck            # TypeScript check of all workspaces
-npm test                     # Vitest unit tests
-npm run build                # production build
 ```
 
-`scripts/export-raw-glb.py` makes zero modifications to object names, IDs, transforms, materials, or collection hierarchy.
-
-**Optional live voice:** put `OPENAI_API_KEY=<your key>` in a local `.env` at the repository root. Never commit it. The API loads it at startup and mints short-lived Realtime client secrets (`/v1/realtime/client_secrets`, GA); the real key never reaches the browser. Optional overrides: `OPENAI_REALTIME_MODEL` (default `gpt-realtime`) and `OPENAI_REALTIME_VOICE` (default `marin`). Without a key the mic button reports that voice is not configured and the text assistant keeps working.
-
-- `apps/api` parses only the GLB JSON header into a raw-name catalog, streams the GLB, and resolves requests through the knowledge layers (groups, multilingual aliases, catalog) with `claude -p` as the fallback; commands are validated with `zod`. Spoken requests take the deterministic fast path first.
-- `apps/web` is the React + three.js viewer with the assistant composer, a live-voice mic button (WebRTC to OpenAI Realtime) and a selection pill. All names shown are the untouched Z-Anatomy node names.
-- `shift` is the overnight shift runner (Fixed Ruler, visual QA, checkpoints, rollbacks, morning report).
-
-## Before vs After Comparison
+The export script doesn't change any names, IDs, transforms or materials. Then start the app:
 
 ```bash
-git checkout shift-00-baseline   # before the shift: Fixed Ruler 13/25, avg F1 0.585
-git checkout main                # after the shift:  Fixed Ruler 20/25, avg F1 0.873
+npm install
+npm run dev
 ```
 
-Run `npm install && npm run dev` on each checkout and ask the same queries (for example "show the heart", "muestra el corazón", "isolate the skull") to compare.
+Open http://localhost:5173 and type a request in the box at the bottom.
 
-## Pull-the-Plug Crash Recovery Demo
+To use voice, add `OPENAI_API_KEY=...` to a `.env` file in the repository root and click the mic. The server hands the browser a short-lived token, so your key never leaves your machine. Without a key, everything except voice still works.
 
-Completed jobs are never re-run, so a killed shift resumes where it stopped:
+## Try the shift yourself
+
+To compare the two versions of the app, check out the tag from before the shift:
 
 ```bash
-npm run shift -- --simulate-crash-after-job step-0-baseline   # SIGKILLs the runner right after the baseline job
-npm run shift -- --resume                                     # continues the latest run; finished jobs are skipped
+git checkout shift-00-baseline   # before: 13/25 on the test
+git checkout main                # after: 20/25
 ```
 
-## Morning Report
+To see crash recovery, start a shift, kill it, and resume it:
 
-`runs/morning-report.html` is self-contained, with the screenshots embedded. Open it directly in a browser. Regenerate it with `npm run shift -- --report-only`.
+```bash
+npm run shift -- --local-only --run-id my-test
+# in another terminal, once "start step-0-baseline" appears:
+pkill -9 -f "run-id my-test"
+npm run shift -- --local-only --run-id my-test --resume
+```
 
-## Tools & Disclosure
+The resumed run prints `resume: 1 interrupted job(s) will retry: step-0-baseline` and picks up from there. `--local-only` skips pushing to GitHub and the SonarQube check.
 
-- **Tirion**: primary builder and shift fixer.
-- **Future AGI Omega 1.9.0**: shift orchestrator.
-- **SonarQube Cloud**: quality gate on every checkpoint.
-- **Claude Code (Sonnet)**: Vision QA judge and evaluation.
-- **OpenAI Realtime (GA)**: live voice.
-- **Antigravity**: planning and supervision.
+<details>
+<summary>What's in the repository</summary>
 
-## Data & Attribution
+- `apps/web` is the React and three.js viewer, with the request box, the mic button and the pill that shows what's selected.
+- `apps/api` reads the model's list of parts, resolves requests through the anatomy groups and multilingual names the shift built, and falls back to Claude when it can't. Every command is checked against the real part names before the viewer sees it.
+- `shift` is the overnight runner: the test set, visual checks, checkpoints, rollbacks, account switching and the morning report.
+- `runs` has the logs, checkpoints and morning report from the real overnight run.
 
-No Z-Anatomy assets are committed to this repository. The fetch script downloads the raw files directly from [`Z-Anatomy/Models-of-human-anatomy`](https://github.com/Z-Anatomy/Models-of-human-anatomy) (Creative Commons Attribution-ShareAlike 4.0 International, CC-BY-SA 4.0; derived from BodyParts3D and Wikipedia definitions).
+`npm test` runs about 770 unit tests across all three, and `npm run typecheck` checks the TypeScript.
 
-## License
+</details>
 
-Code in this repository is licensed under the MIT License (`LICENSE`). Z-Anatomy data downloaded by the scripts remains under CC-BY-SA 4.0.
+## Tools I used
+
+Tirion built the app and wrote every fix during the shift, and Omega ran the agents. SonarQube Cloud checked every change with its default quality gate. Claude Sonnet wrote the test requests and judged the screenshots. OpenAI Realtime powers the live voice, and I used Antigravity to plan and supervise the work.
+
+## Credits and license
+
+The anatomy model is [Z-Anatomy](https://github.com/Z-Anatomy/Models-of-human-anatomy), licensed CC BY-SA 4.0 and based on BodyParts3D. It's downloaded by the setup script and stays under that license.
+
+The code in this repository is MIT licensed.
