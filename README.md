@@ -4,9 +4,12 @@ A 3D human anatomy atlas you can talk to. Say "show me the heart" or "muestra el
 
 The hard part wasn't the viewer. It was teaching the assistant which meshes make up "the heart", "the brain" or "the femor" (with a typo), in several languages, without renaming anything in the original model. That kind of work is slow trial and error, so I gave it to a team of AI agents and let them run overnight.
 
+[![Live demo](https://img.shields.io/badge/live%20demo-try%20it%20now-10b981)](https://smart-zanatomy.vercel.app)
 [![Demo video](https://img.shields.io/badge/demo-watch%20on%20YouTube-red)](https://youtu.be/jG7T9OnbxdI)
 [![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=andrewslabmd_smart-zanatomy&metric=alert_status)](https://sonarcloud.io/project/overview?id=andrewslabmd_smart-zanatomy)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+Try it live at [smart-zanatomy.vercel.app](https://smart-zanatomy.vercel.app) (text and voice included, with daily usage caps).
 
 ## Before and after one night
 
