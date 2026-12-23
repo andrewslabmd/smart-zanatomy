@@ -145,6 +145,42 @@ describe("bugs", () => {
   });
 });
 
+describe("visual checks and events", () => {
+  const visual = {
+    runId: RUN,
+    stepName: "shift-00-baseline",
+    queryId: "heart-en",
+    queryText: "show the heart",
+    phase: "before" as const,
+    screenshotPath: "/tmp/heart.png",
+    pillText: "Heart.t +3",
+    commandsSummary: "Fade others · Heart.t ; Focus · Heart.t",
+    verdict: "FAIL" as const,
+    targetVisible: false,
+    occluded: true,
+    anatomyCorrect: true,
+    reason: "chest muscles block the heart",
+  };
+
+  it("round-trips a visual check with its booleans and verdict", () => {
+    store.recordVisualCheck(visual);
+    store.recordVisualCheck({ ...visual, phase: "after", verdict: "PASS", targetVisible: true, occluded: false, reason: "clear" });
+    const [first, second] = store.listVisualChecks(RUN);
+    expect(first).toMatchObject({ ...visual, id: expect.any(Number), createdAt: expect.any(String) });
+    expect(second).toMatchObject({ phase: "after", verdict: "PASS", targetVisible: true, occluded: false, anatomyCorrect: true });
+    expect(store.listVisualChecks("other-run")).toEqual([]);
+  });
+
+  it("counts events per run and kind", () => {
+    store.recordEvent(RUN, "account_rotation", "andrew -> mario");
+    store.recordEvent(RUN, "account_rotation", "mario -> andrew");
+    store.recordEvent(RUN, "resume", "x");
+    expect(store.countEvents(RUN, "account_rotation")).toBe(2);
+    expect(store.countEvents(RUN, "resume")).toBe(1);
+    expect(store.countEvents("other-run", "resume")).toBe(0);
+  });
+});
+
 describe("omega mirrors", () => {
   it("never throws, even when the memory file location is unusable", async () => {
     const broken = new ShiftStore({ dbPath: ":memory:", memoryPath: "/dev/null/nope/memory.json", journalPath: "/dev/null/nope/journal.json" });

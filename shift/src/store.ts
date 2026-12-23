@@ -77,6 +77,29 @@ export interface BugRecord {
   readonly createdAt: string;
 }
 
+export type VisualPhaseName = "before" | "after";
+
+export interface VisualCheckInput {
+  readonly runId: string;
+  readonly stepName: string;
+  readonly queryId: string;
+  readonly queryText: string;
+  readonly phase: VisualPhaseName;
+  readonly screenshotPath: string;
+  readonly pillText: string;
+  readonly commandsSummary: string;
+  readonly verdict: "PASS" | "FAIL";
+  readonly targetVisible: boolean;
+  readonly occluded: boolean;
+  readonly anatomyCorrect: boolean;
+  readonly reason: string;
+}
+
+export interface VisualCheckRecord extends VisualCheckInput {
+  readonly id: number;
+  readonly createdAt: string;
+}
+
 export interface ShiftStoreOptions {
   /** SQLite file. Default `<runsDir>/shift-state.sqlite`. `:memory:` keeps everything in memory. */
   readonly dbPath?: string;
@@ -118,6 +141,23 @@ CREATE TABLE IF NOT EXISTS shift_bugs (
 );
 CREATE TABLE IF NOT EXISTS shift_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, kind TEXT, detail TEXT, created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS visual_checks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  step_name TEXT NOT NULL,
+  query_id TEXT NOT NULL,
+  query_text TEXT NOT NULL,
+  phase TEXT NOT NULL,
+  screenshot_path TEXT NOT NULL,
+  pill_text TEXT NOT NULL,
+  commands_summary TEXT NOT NULL,
+  verdict TEXT NOT NULL,
+  target_visible INTEGER NOT NULL,
+  occluded INTEGER NOT NULL,
+  anatomy_correct INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL
 );
 `;
 
@@ -206,6 +246,26 @@ function toBug(row: Row): BugRecord {
     returnedNames: parseStringArray(text(row, "returned_names_json")),
     status: text(row, "status") as BugStatus,
     fixCommit: textOrNull(row, "fix_commit"),
+    createdAt: text(row, "created_at"),
+  };
+}
+
+function toVisualCheck(row: Row): VisualCheckRecord {
+  return {
+    id: num(row, "id"),
+    runId: text(row, "run_id"),
+    stepName: text(row, "step_name"),
+    queryId: text(row, "query_id"),
+    queryText: text(row, "query_text"),
+    phase: text(row, "phase") === "before" ? "before" : "after",
+    screenshotPath: text(row, "screenshot_path"),
+    pillText: text(row, "pill_text"),
+    commandsSummary: text(row, "commands_summary"),
+    verdict: text(row, "verdict") === "PASS" ? "PASS" : "FAIL",
+    targetVisible: num(row, "target_visible") === 1,
+    occluded: num(row, "occluded") === 1,
+    anatomyCorrect: num(row, "anatomy_correct") === 1,
+    reason: text(row, "reason"),
     createdAt: text(row, "created_at"),
   };
 }
@@ -449,6 +509,36 @@ export class ShiftStore {
 
   updateBugStatus(id: number, status: BugStatus, fixCommit?: string): void {
     this.run("UPDATE shift_bugs SET status = ?, fix_commit = COALESCE(?, fix_commit) WHERE id = ?", status, fixCommit ?? null, id);
+  }
+
+  // ---- visual checks ------------------------------------------------------------------------------
+
+  recordVisualCheck(input: VisualCheckInput): number {
+    this.run(
+      `INSERT INTO visual_checks (run_id, step_name, query_id, query_text, phase, screenshot_path, pill_text,
+         commands_summary, verdict, target_visible, occluded, anatomy_correct, reason, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      input.runId,
+      input.stepName,
+      input.queryId,
+      input.queryText,
+      input.phase,
+      input.screenshotPath,
+      input.pillText,
+      input.commandsSummary,
+      input.verdict,
+      input.targetVisible ? 1 : 0,
+      input.occluded ? 1 : 0,
+      input.anatomyCorrect ? 1 : 0,
+      input.reason,
+      nowIso(),
+    );
+    const row = this.one("SELECT last_insert_rowid() AS id");
+    return row === undefined ? 0 : num(row, "id");
+  }
+
+  listVisualChecks(runId: string): VisualCheckRecord[] {
+    return this.all("SELECT * FROM visual_checks WHERE run_id = ? ORDER BY id", runId).map(toVisualCheck);
   }
 
   // ---- Omega mirrors (best-effort, never throw) -----------------------------------------------------

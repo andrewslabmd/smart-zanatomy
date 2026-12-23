@@ -19,7 +19,16 @@ import { analyseQuery, isNonEntityWord, normalizeText } from "./queryAnalysis.js
 /** Sends a prompt to the model over stdin and resolves with the model's text answer. */
 export type ClaudeRunner = (prompt: string) => Promise<string>;
 
-export const CLAUDE_ARGS = ["-p", "--output-format", "json", "--no-session-persistence", "--max-turns", "1"] as const;
+export const CLAUDE_ARGS = [
+  "-p",
+  "--model",
+  "sonnet",
+  "--output-format",
+  "json",
+  "--no-session-persistence",
+  "--max-turns",
+  "1",
+] as const;
 const CLAUDE_TIMEOUT_MS = 120_000;
 const MAX_CLI_OUTPUT_BYTES = 4 * 1024 * 1024;
 const MAX_CANDIDATES = 80;
@@ -59,6 +68,8 @@ export function buildPrompt(request: ChatRequest, candidateNames: readonly strin
     '  {"type":"set_view","preset":"anterior"|"posterior"|"left"|"right"|"superior"|"inferior"}',
     "Rules:",
     "- Every entry in \"names\" must be copied character-for-character from CANDIDATE_RAW_NAMES. Never invent, translate, normalise or edit a name; suffixes such as .l, .r, .s, .g, .t are part of the raw name.",
+    "- When the user asks to show, focus, find, locate, \"where is\", muestra, montre, zeige or mostra an internal or anatomical structure or group (heart, brain, skull, lungs, liver, femur, brachial plexus, IVC), emit {\"type\":\"fade_others\",\"names\":[...]} followed by {\"type\":\"focus\",\"names\":[...]}: the structures stay opaque and the surrounding skin and muscles turn translucent. Never use opaque \"show\" + \"focus\" for this, it hides internal targets behind outer muscles.",
+    "- Use \"isolate\" only when the user explicitly asks to isolate, show only, aisla, isole or isoliere.",
     "- If nothing in CANDIDATE_RAW_NAMES fits the request, say so in the reply and return no commands for it.",
     "- Questions that do not ask to change the view get \"commands\": [].",
     "- \"reply\" is a concise, accurate plain-text answer (at most about 120 words).",

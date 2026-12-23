@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkSonarCloudGate, parseSecretsScan } from "./gates.js";
+import { checkSonarCloudGate, parseSecretsScan, SONAR_PROJECT_KEY } from "./gates.js";
 import { backoffDelayMs, buildSafeEnv, detectTransientError, ENV_ALLOWLIST, isSecretEnvName } from "./safety.js";
 import { parseClaudeEnvelope, resolveClaudeBinary } from "./runner.js";
 import { parseGeneratedQueries } from "./pipeline.js";
@@ -108,7 +108,37 @@ describe("checkSonarCloudGate", () => {
         "issues/search": { total: 0 },
       }),
     });
-    expect(result).toMatchObject({ ok: true, status: "OK", issues: 0, revision: "abc" });
+    expect(result).toMatchObject({ ok: true, status: "OK", issues: 0, revision: "abc", issueDetails: [] });
+  });
+
+  it("returns up to 50 open issue details with the project key stripped from the component", async () => {
+    const issues = Array.from({ length: 60 }, (_, index) => ({
+      rule: "typescript:S1481",
+      severity: "MINOR",
+      component: `${SONAR_PROJECT_KEY}:apps/api/src/file${index}.ts`,
+      ...(index === 1 ? {} : { line: index + 1 }),
+      message: "Remove this unused variable.",
+    }));
+    const result = await checkSonarCloudGate("abc", 1000, {
+      tokenProvider,
+      pollIntervalMs: 1,
+      fetchImpl: fakeFetch({
+        "project_analyses/search": { analyses: [{ revision: "abc" }] },
+        "qualitygates/project_status": { projectStatus: { status: "OK" } },
+        "issues/search": { total: 60, issues },
+      }),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.issueDetails).toHaveLength(50);
+    expect(result.issueDetails[0]).toEqual({
+      rule: "typescript:S1481",
+      severity: "MINOR",
+      component: "apps/api/src/file0.ts",
+      line: 1,
+      message: "Remove this unused variable.",
+    });
+    expect(result.issueDetails[1]?.line).toBeNull();
+    expect(JSON.stringify(result)).not.toContain("super-secret-token");
   });
 
   it("fails on open issues or a failing gate, and never echoes the token", async () => {
@@ -131,7 +161,7 @@ describe("checkSonarCloudGate", () => {
       pollIntervalMs: 5,
       fetchImpl: fakeFetch({ "project_analyses/search": { analyses: [{ revision: "old" }] } }),
     });
-    expect(result).toMatchObject({ ok: false, status: "TIMEOUT", revision: "old" });
+    expect(result).toMatchObject({ ok: false, status: "TIMEOUT", revision: "old", issueDetails: [] });
   });
 
   it("reports a missing token without throwing", async () => {
@@ -140,7 +170,7 @@ describe("checkSonarCloudGate", () => {
         throw new Error("no token");
       },
     });
-    expect(result).toMatchObject({ ok: false, status: "NO_TOKEN" });
+    expect(result).toMatchObject({ ok: false, status: "NO_TOKEN", issueDetails: [] });
   });
 });
 

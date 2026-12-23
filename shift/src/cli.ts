@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { enrollAccount, ensureActiveAccountEnrolled, listEnrolledAccounts } from "./accountPool.js";
 import { runShift, type ShiftConfig } from "./pipeline.js";
 import { writeMorningReport } from "./report.js";
 import { ShiftStore } from "./store.js";
@@ -18,6 +19,8 @@ Usage: npm run shift -- [options]
   --baseline-only                 Only evaluate the Fixed Ruler and tag shift-00-baseline
   --local-only                    No push and no SonarQube Cloud gate
   --report-only                   Regenerate runs/morning-report.{md,html} and exit
+  --enroll-account <name>         Sign in another Claude account (claude auth login) and store it as slot <name>
+  --list-accounts                 List the enrolled Claude accounts (no secrets) and exit
   --db-path <file>                SQLite state file (default runs/shift-state.sqlite)
   --simulate-crash-after-job <k>  Test hook: SIGKILL this process right after job <k> completes
   --help                          Show this help
@@ -28,6 +31,8 @@ export interface CliOptions {
   readonly dbPath: string | undefined;
   readonly reportOnly: boolean;
   readonly help: boolean;
+  readonly enrollAccount: string | undefined;
+  readonly listAccounts: boolean;
 }
 
 function toPositiveInt(raw: string | undefined, fallback: number, flag: string, allowZero = false): number {
@@ -58,6 +63,8 @@ export function parseCli(argv: readonly string[], repoRoot: string = defaultRepo
       "baseline-only": { type: "boolean" },
       "local-only": { type: "boolean" },
       "report-only": { type: "boolean" },
+      "enroll-account": { type: "string" },
+      "list-accounts": { type: "boolean" },
       "db-path": { type: "string" },
       "simulate-crash-after-job": { type: "string" },
       help: { type: "boolean" },
@@ -83,7 +90,46 @@ export function parseCli(argv: readonly string[], repoRoot: string = defaultRepo
     localOnly: values["local-only"] === true,
     simulateCrashAfterJob: crashJob,
   };
-  return { config, dbPath, reportOnly: values["report-only"] === true, help: values.help === true };
+  return {
+    config,
+    dbPath,
+    reportOnly: values["report-only"] === true,
+    help: values.help === true,
+    enrollAccount: values["enroll-account"],
+    listAccounts: values["list-accounts"] === true,
+  };
+}
+
+function formatCooldown(rateLimitedUntil: number, nowMs: number): string {
+  return rateLimitedUntil > nowMs ? `rate limited for ${Math.ceil((rateLimitedUntil - nowMs) / 60_000)} more min` : "available";
+}
+
+/** Handles the account-pool flags. Returns an exit code, or undefined when no account flag was given. */
+async function runAccountCommand(options: CliOptions): Promise<number | undefined> {
+  if (options.listAccounts) {
+    const accounts = await listEnrolledAccounts();
+    if (accounts.length === 0) printLine("no Claude accounts enrolled yet (run: npm run enroll-account <name>)");
+    for (const account of accounts) {
+      printLine(`${account.active ? "*" : " "} ${account.slot}  ${account.email}  ${formatCooldown(account.rateLimitedUntil, Date.now())}`);
+    }
+    return 0;
+  }
+  if (options.enrollAccount !== undefined) {
+    const enrolled = await enrollAccount(options.enrollAccount);
+    printLine(`enrolled Claude account ${enrolled.slot} (${enrolled.email})`);
+    return 0;
+  }
+  return undefined;
+}
+
+/** Saves the signed-in Claude account into the rotation pool; a failure is only a warning. */
+async function enrollActiveAccount(): Promise<void> {
+  try {
+    const active = await ensureActiveAccountEnrolled();
+    printLine(active === null ? "warning: no signed-in Claude account found; account rotation is unavailable" : `Claude account pool: active account ${active.slot}`);
+  } catch (error) {
+    printLine(`warning: could not enrol the active Claude account: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 function printLine(message: string): void {
@@ -103,6 +149,14 @@ export async function main(argv: readonly string[]): Promise<number> {
     return 0;
   }
 
+  try {
+    const accountExit = await runAccountCommand(options);
+    if (accountExit !== undefined) return accountExit;
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+
   const store = new ShiftStore({ runsDir: options.config.runsDir, ...(options.dbPath !== undefined ? { dbPath: options.dbPath } : {}) });
   try {
     // With --resume / --report-only and no explicit --run-id, act on the latest run.
@@ -120,6 +174,8 @@ export async function main(argv: readonly string[]): Promise<number> {
       printLine(`wrote ${written.markdown}\nwrote ${written.html}`);
       return 0;
     }
+
+    await enrollActiveAccount();
 
     const abort = new AbortController();
     const onSignal = (name: string): void => {

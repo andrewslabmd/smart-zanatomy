@@ -7,7 +7,7 @@ export const MAX_NAMES_PER_PHRASE = 60;
 const MAX_NAMES_PER_COMMAND = 500;
 
 export interface DeterministicPlan {
-  /** The first command (the only one for a single-verb request). */
+  /** The first command the request itself asked for (the only one for a single-verb request). */
   command: SceneCommand;
   /** One command per run of phrases sharing a verb, in the order the request gave them. */
   commands: SceneCommand[];
@@ -44,17 +44,22 @@ export function planDeterministicCommand(analysis: QueryAnalysis, catalog: Catal
   }
   if (groups.length === 0) return null;
   const commands: SceneCommand[] = [];
+  let primary: SceneCommand | null = null;
   const sentences: string[] = [];
   for (const { intent, names } of groups) {
     const list = [...names].slice(0, MAX_NAMES_PER_COMMAND);
     const preview = list.slice(0, 3).join(", ");
     const more = list.length > 3 ? ` and ${list.length - 3} more` : "";
-    commands.push({ type: intent, names: list });
+    // Showing a deep structure must not leave it hidden behind opaque outer tissue: fade the surroundings.
+    if (intent === "focus") commands.push({ type: "fade_others", names: list });
+    const command: SceneCommand = { type: intent, names: list };
+    primary ??= command;
+    commands.push(command);
     sentences.push(
       `${VERB_TEXT[intent]} ${list.length} matching structure${list.length === 1 ? "" : "s"}: ${preview}${more}.`,
     );
   }
-  return { command: commands[0] as SceneCommand, commands, reply: sentences.join(" ") };
+  return { command: primary ?? (commands[0] as SceneCommand), commands, reply: sentences.join(" ") };
 }
 
 /**

@@ -26,6 +26,24 @@ describe("FIXED_RULER", () => {
     expect(Object.fromEntries(counts)).toEqual({ exact: 4, groups: 6, synonyms: 5, multilingual: 4, typos: 3, laterality_and_compound: 3 });
     expect(new Set(FIXED_RULER.map((item) => item.id)).size).toBe(25);
   });
+
+  it("hardens the deep-structure groups so partial matches and opaque show can never pass", () => {
+    const byId = new Map(FIXED_RULER.map((item) => [item.id, item]));
+    expect(byId.get("groups-1")).toMatchObject({ query: "show the heart", expectedCommandTypes: ["fade_others", "isolate"], minMatches: 6 });
+    expect(byId.get("groups-2")).toMatchObject({ query: "isolate the brain", minMatches: 8 });
+    expect(byId.get("groups-3")).toMatchObject({ query: "show the skull", expectedCommandTypes: ["fade_others", "isolate"], minMatches: 8 });
+    expect(byId.get("groups-5")).toMatchObject({ query: "show the left lung", expectedCommandTypes: ["fade_others", "isolate"], minMatches: 4 });
+    expect(byId.get("groups-6")).toMatchObject({ query: "isolate the rotator cuff", minMatches: 4 });
+  });
+
+  it("fails a heart answer that is an opaque show or only a couple of vessels", () => {
+    const heart = FIXED_RULER.find((item) => item.id === "groups-1") as EvalEntry;
+    const names = ["Heart.t", "Right atrium", "Left atrium", "Right ventricle", "Left ventricle", "Aortic valve"];
+    expect(scoreQuery(heart, response(names, "show")).passed).toBe(false);
+    expect(scoreQuery(heart, response(names, "focus")).passed).toBe(false);
+    expect(scoreQuery(heart, response(names.slice(0, 2), "fade_others")).passed).toBe(false);
+    expect(scoreQuery(heart, response(names, "fade_others")).passed).toBe(true);
+  });
 });
 
 describe("lateralityOf", () => {

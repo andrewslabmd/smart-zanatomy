@@ -82,6 +82,7 @@ export function applyCommand(state: SceneState, command: SceneCommand): SceneSta
         {
           ...state,
           othersMode: "isolate",
+          selectedNames: unique(command.names),
           keepNames: unique(command.names),
           hiddenNames: without(state.hiddenNames, command.names),
         },
@@ -92,6 +93,7 @@ export function applyCommand(state: SceneState, command: SceneCommand): SceneSta
         {
           ...state,
           othersMode: "fade",
+          selectedNames: unique(command.names),
           keepNames: unique(command.names),
           hiddenNames: without(state.hiddenNames, command.names),
         },

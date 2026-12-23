@@ -1,12 +1,20 @@
-import { existsSync, mkdirSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { LocalSandbox } from "@future-agi/omega-core";
 import { CommandSubagentRunner, createShellSubagentProfile, type SubagentRunResult } from "@future-agi/omega-core/subagents";
 import { z } from "zod";
+import { rotateOnRateLimit } from "./accountPool.js";
+import { resolveClaudeBinary } from "./claudeBinary.js";
 import { backoffDelayMs, buildSafeEnv, detectTransientError, sleep, type BackoffOptions, type TransientKind } from "./safety.js";
 
-export const CLAUDE_ARGS = ["-p", "--output-format", "json", "--no-session-persistence", "--max-turns", "1"] as const;
+export { resolveClaudeBinary };
+
+export const CLAUDE_ARGS = ["-p", "--model", "sonnet", "--output-format", "json", "--no-session-persistence", "--max-turns", "1"] as const;
+/** Vision judging needs a Read tool call, so it cannot be limited to a single turn. */
+const CLAUDE_VISION_ARGS = ["-p", "--model", "sonnet", "--output-format", "json", "--no-session-persistence", "--allowedTools", "Read"] as const;
+/** Lets a freshly switched Claude account settle before the failed worker is started again. */
+const ROTATION_SETTLE_MS = 5000;
 
 export interface WorkerResult {
   readonly ok: boolean;
@@ -27,17 +35,11 @@ export interface WorkerOptions {
   readonly maxAttempts?: number;
   readonly backoff?: BackoffOptions;
   readonly log?: (message: string) => void;
+  /** Called after a rate limit switched the active Claude account (`from` and `to` are slot names). */
+  readonly onAccountRotation?: (from: string, to: string) => void;
 }
 
 const subagentRunner = new CommandSubagentRunner({ defaultTimeoutMs: 30 * 60_000, previewChars: 4000 });
-
-/** Locates the `claude` CLI in the standard install locations. */
-export function resolveClaudeBinary(exists: (path: string) => boolean = existsSync): string {
-  const candidates = [join(homedir(), ".local", "bin", "claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude", "/usr/bin/claude"];
-  const found = candidates.find((candidate) => exists(candidate));
-  if (found === undefined) throw new Error("claude CLI binary not found in standard install locations");
-  return found;
-}
 
 /** A local sandbox whose commands start from the minimal allowlisted environment only (no secrets). */
 export function createWorkerSandbox(root: string, timeoutMs: number): LocalSandbox {
@@ -68,7 +70,19 @@ function failedResult(message: string, attempts: number): WorkerResult {
   return { ok: false, status: "failed", exitCode: -1, timedOut: false, stdout: "", stderr: message, summary: message, attempts };
 }
 
-/** Retries a worker with exponential backoff while its failure looks like a rate limit / transient error. */
+/** On a rate limit, switches to the next enrolled Claude account. True when the account was switched. */
+async function rotateAccount(options: WorkerOptions, log: (message: string) => void): Promise<boolean> {
+  const rotation = await rotateOnRateLimit();
+  if (!rotation.rotated) return false;
+  log(`rotated Claude account: ${rotation.from} -> ${rotation.to}`);
+  options.onAccountRotation?.(rotation.from, rotation.to);
+  return true;
+}
+
+/**
+ * Retries a worker while its failure looks like a rate limit / transient error: a rate limit first tries to
+ * switch Claude account and retries at once; otherwise (and for other transient errors) it backs off exponentially.
+ */
 async function withBackoff(start: (attempt: number) => Promise<WorkerResult>, options: WorkerOptions): Promise<WorkerResult> {
   const maxAttempts = Math.max(1, options.maxAttempts ?? 5);
   const log = options.log ?? ((message: string): void => void process.stderr.write(`[shift] ${message}\n`));
@@ -78,9 +92,15 @@ async function withBackoff(start: (attempt: number) => Promise<WorkerResult>, op
     if (last.ok || options.signal?.aborted === true || last.timedOut) return last;
     const verdict = detectTransientError(`${last.stderr.slice(-3000)}\n${last.stdout.slice(-3000)}`);
     if (!verdict.transient || verdict.kind === undefined) return last;
+    const rotated = verdict.kind === "rate_limit" && (await rotateAccount(options, log));
     if (attempt === maxAttempts) {
       log(`worker still failing with ${verdict.kind} (${verdict.matched ?? "?"}) after ${attempt} attempts; giving up`);
       return { ...last, lastTransient: verdict.kind };
+    }
+    if (rotated) {
+      await sleep(ROTATION_SETTLE_MS, options.signal);
+      last = { ...last, lastTransient: verdict.kind };
+      continue;
     }
     const delay = backoffDelayMs(attempt, options.backoff);
     log(`worker hit ${verdict.kind} (${verdict.matched ?? "?"}); retry ${attempt}/${maxAttempts - 1} in ${Math.round(delay / 1000)}s`);
@@ -150,8 +170,15 @@ export interface ClaudeResult extends WorkerResult {
   readonly text: string;
 }
 
-/** Runs `claude -p` once per attempt with the prompt on stdin; transient failures are retried with backoff. */
-export async function runClaudePrompt(prompt: string, timeoutMs: number, options: WorkerOptions = {}): Promise<ClaudeResult> {
+interface ClaudeCliSpec {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly args: readonly string[];
+}
+
+/** Runs `claude` once per attempt with the prompt on stdin; transient failures are retried (account rotation, then backoff). */
+async function runClaudeCli(spec: ClaudeCliSpec, prompt: string, timeoutMs: number, options: WorkerOptions): Promise<ClaudeResult> {
   let binary: string;
   try {
     binary = resolveClaudeBinary();
@@ -164,14 +191,14 @@ export async function runClaudePrompt(prompt: string, timeoutMs: number, options
   mkdirSync(scratch, { recursive: true });
   const sandbox = createWorkerSandbox(scratch, timeoutMs);
   const profile = createShellSubagentProfile({
-    id: "shift-claude-prompt",
-    name: "Claude prompt worker",
+    id: spec.id,
+    name: spec.name,
     runtime: "code-agent",
     command: binary,
-    args: [...CLAUDE_ARGS],
+    args: [...spec.args],
     cwd: ".",
     timeoutMs,
-    description: "Single-turn Claude prompt for the overnight shift",
+    description: spec.description,
   });
   let text = "";
   const result = await withBackoff(async (attempt) => {
@@ -199,4 +226,48 @@ export async function runClaudePrompt(prompt: string, timeoutMs: number, options
     }
   }, options);
   return { ...result, text: result.ok ? text : "" };
+}
+
+/** Runs `claude -p` (Sonnet, one turn) with the prompt on stdin; transient failures are retried. */
+export function runClaudePrompt(prompt: string, timeoutMs: number, options: WorkerOptions = {}): Promise<ClaudeResult> {
+  const spec: ClaudeCliSpec = {
+    id: "shift-claude-prompt",
+    name: "Claude prompt worker",
+    description: "Single-turn Claude prompt for the overnight shift",
+    args: CLAUDE_ARGS,
+  };
+  return runClaudeCli(spec, prompt, timeoutMs, options);
+}
+
+const VISION_TIMEOUT_MS = 5 * 60_000;
+
+export function visionJudgePrompt(pngPath: string, query: string, expectedDescription: string): string {
+  return `You are a strict visual QA judge for a 3D anatomy viewer (Z-Anatomy).
+Use the Read tool to open and look at this screenshot: ${pngPath}
+
+The user typed: ${JSON.stringify(query)}
+A correct result looks like: ${expectedDescription}
+
+Judge ONLY what is visible in the image. Do not assume. Be honest: if the target structure is hidden behind opaque skin or muscle, or is not shown, that is a FAIL.
+Answer with ONLY one strict JSON object, no prose and no code fences:
+{"verdict":"PASS"|"FAIL","targetVisible":boolean,"occludedByOuterTissue":boolean,"anatomyCorrect":boolean,"reason":string}
+- targetVisible: the requested structure is clearly visible in the frame.
+- occludedByOuterTissue: opaque outer tissue (skin, muscle, fat) blocks the view of the target.
+- anatomyCorrect: what is shown is the right anatomy for the request (right structure, right side).
+- verdict PASS only when targetVisible, not occludedByOuterTissue and anatomyCorrect are all true.
+- reason: one or two sentences describing what you actually see.`;
+}
+
+/**
+ * Asks Claude (Sonnet, with the Read tool limited to the screenshot's directory) to judge a screenshot.
+ * `text` holds the model's strict-JSON verdict when `ok`.
+ */
+export function runClaudeVisionJudge(pngPath: string, query: string, expectedDescription: string, options: WorkerOptions = {}): Promise<ClaudeResult> {
+  const spec: ClaudeCliSpec = {
+    id: "shift-claude-vision-judge",
+    name: "Claude vision judge",
+    description: "Single screenshot judged by Claude for the overnight shift visual QA",
+    args: [...CLAUDE_VISION_ARGS, "--add-dir", dirname(pngPath)],
+  };
+  return runClaudeCli(spec, visionJudgePrompt(pngPath, query, expectedDescription), VISION_TIMEOUT_MS, options);
 }

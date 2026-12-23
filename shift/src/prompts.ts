@@ -1,3 +1,4 @@
+import type { SonarIssueDetail } from "./gates.js";
 import type { QueryResult } from "./ruler.js";
 
 export const STRESS_CATEGORIES = [
@@ -56,6 +57,21 @@ TASK — Layer 3: resolver wiring.
 Wire the Layer 1 group index and the Layer 2 aliases / fuzzy / laterality logic into apps/api/src/glbCatalog.ts and apps/api/src/assistant.ts so that a group request expands deterministically to ALL exact raw mesh names of that group, without the current 80-name candidate truncation wall (MAX_CANDIDATES). The model should still only ever copy raw names verbatim; resolved groups must be passed so that commands can carry every member name (commands allow up to 500 names; raise or chunk safely if a group is larger, keeping the response schema valid).
 Requests such as "show the heart", "isolate the rotator cuff", "show the left lung", "show the kneecap", "show both clavicles", "muestra el cráneo" and typos like "show the femor" must resolve through the layers, not through special cases.
 Keep the public HTTP contract (ChatResponse, command schema) backwards compatible, and add unit tests for the resolver and for the assistant prompt/candidate construction.`;
+}
+
+/** One SonarQube issue as `- <component>:<line|?> [<rule>] (<severity>): <message>`. */
+export function formatSonarIssue(issue: SonarIssueDetail): string {
+  return `- ${issue.component}:${issue.line ?? "?"} [${issue.rule}] (${issue.severity}): ${issue.message}`;
+}
+
+export function sonarFixPrompt(issues: readonly SonarIssueDetail[]): string {
+  return `${COMMON_RULES}
+
+TASK — fix every open SonarQube Cloud issue reported for the code you just pushed.
+Open issues (component:line [rule] (severity): message):
+${issues.map(formatSonarIssue).join("\n")}
+
+Fix each issue cleanly at its root cause (unused variables / imports, cognitive complexity, duplicated string literals, nested ternaries, regex safety, error handling, security hotspots, ...). Do not weaken behaviour or tests, do not delete or skip tests, and never add NOSONAR comments or other suppressions. Keep every existing test passing and add tests where behaviour changes.`;
 }
 
 export function retryPrompt(original: string, failure: string): string {

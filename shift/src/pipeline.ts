@@ -14,6 +14,7 @@ import {
   gitTagHead,
   runLocalChecks,
   type LocalChecksResult,
+  type SonarGateResult,
 } from "./gates.js";
 import {
   categoryForRound,
@@ -23,6 +24,7 @@ import {
   layer2Prompt,
   layer3Prompt,
   retryPrompt,
+  sonarFixPrompt,
   stressGenerationPrompt,
 } from "./prompts.js";
 import { writeMorningReport } from "./report.js";
@@ -35,9 +37,19 @@ import {
   type QueryResult,
   type RulerSummary,
 } from "./ruler.js";
-import { runClaudePrompt, runTirionBuild } from "./runner.js";
+import { runClaudePrompt, runTirionBuild, type WorkerOptions } from "./runner.js";
 import { sleep } from "./safety.js";
 import type { BugRecord, ShiftStore } from "./store.js";
+import {
+  isVisualPass,
+  runVisualQaBatch,
+  summarizeVisualBatch,
+  VISUAL_CANARIES,
+  type VisualBatchOutcome,
+  type VisualCheckResult,
+  type VisualPhase,
+  type VisualQuery,
+} from "./visualQa.js";
 
 export interface ShiftConfig {
   readonly runId: string;
@@ -75,11 +87,27 @@ const CLAUDE_TIMEOUT_MS = 5 * 60_000;
 const SONAR_TIMEOUT_MS = 15 * 60_000;
 const MAX_FIX_CLUSTERS = 3;
 const F1_EPSILON = 1e-6;
+const MAX_SONAR_FIX_RETRIES = 2;
+const LAYER3_STEP = "step-3-layer3-resolver";
+const LAYER3_MAX_ATTEMPTS = 3;
+const DEFAULT_MAX_ATTEMPTS = 2;
+const LAYER3_MIN_VISUAL_PASSES = 5;
+const LAYER3_REQUIRED_VISUAL_IDS = ["heart-en", "corazon-es"] as const;
+const MAX_EDGE_VISUAL_SAMPLES = 3;
 
 // ---- helpers ------------------------------------------------------------------------------------------
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Options every Claude / Tirion worker gets: abort signal, logging and account-rotation bookkeeping. */
+function workerOpts(ctx: Ctx): WorkerOptions {
+  return {
+    signal: ctx.signal,
+    log: ctx.log,
+    onAccountRotation: (from, to) => ctx.store.recordEvent(ctx.config.runId, "account_rotation", `${from} -> ${to}`),
+  };
 }
 
 function isInfraFailure(result: QueryResult): boolean {
@@ -204,6 +232,98 @@ async function qaGate(ctx: Ctx, extra: readonly EvalEntry[] = []): Promise<QaOut
   return { ok: true, infra: false, failure: "", checks, ruler, rulerResults, extraResults };
 }
 
+// ---- visual 3D QA ---------------------------------------------------------------------------------------
+
+/** Runs a batch in headless Chrome, judges every frame and records every result in the store. */
+async function visualBatch(ctx: Ctx, stepName: string, phase: VisualPhase, queries: readonly VisualQuery[]): Promise<VisualBatchOutcome> {
+  const { config, store } = ctx;
+  const outcome = await runVisualQaBatch(config.repoRoot, join(config.runsDir, "screenshots"), stepName, phase, queries, workerOpts(ctx));
+  for (const result of outcome.results) {
+    store.recordVisualCheck({
+      runId: config.runId,
+      stepName,
+      queryId: result.queryId,
+      queryText: result.queryText,
+      phase,
+      screenshotPath: result.screenshotPath,
+      pillText: result.pillText,
+      commandsSummary: result.commandsSummary,
+      verdict: result.verdict.verdict,
+      targetVisible: result.verdict.targetVisible,
+      occluded: result.verdict.occludedByOuterTissue,
+      anatomyCorrect: result.verdict.anatomyCorrect,
+      reason: result.verdict.reason,
+    });
+  }
+  const summary = summarizeVisualBatch(outcome.results);
+  const suffix = outcome.skipped ? ` (skipped: ${outcome.warning})` : "";
+  ctx.log(`visual QA ${stepName}/${phase}: ${summary.passed}/${summary.total} passed${suffix}`);
+  return outcome;
+}
+
+/** True when the batch says nothing about the app: skipped, empty, or half of it failed for tooling reasons. */
+function visualInconclusive(outcome: VisualBatchOutcome): boolean {
+  const { results } = outcome;
+  return outcome.skipped || results.length === 0 || results.filter((result) => result.infra).length * 2 >= results.length;
+}
+
+function visualFailureLine(result: VisualCheckResult): string {
+  const { verdict } = result;
+  return `- "${result.queryText}" (${result.queryId}): ${verdict.reason} [verdict=${verdict.verdict}, targetVisible=${verdict.targetVisible}, occludedByOuterTissue=${verdict.occludedByOuterTissue}, anatomyCorrect=${verdict.anatomyCorrect}]`;
+}
+
+/** Layer 3 needs at least 5/6 canaries and BOTH heart canaries (English and Spanish). Null when it passes. */
+function layer3VisualFailure(results: readonly VisualCheckResult[]): string | null {
+  const summary = summarizeVisualBatch(results);
+  const byId = new Map(results.map((result) => [result.queryId, result]));
+  const heartFailed = LAYER3_REQUIRED_VISUAL_IDS.some((id) => {
+    const found = byId.get(id);
+    return found === undefined || !isVisualPass(found.verdict);
+  });
+  if (summary.passed >= LAYER3_MIN_VISUAL_PASSES && !heartFailed) return null;
+  const need = `need ${LAYER3_MIN_VISUAL_PASSES}/${summary.total} including ${LAYER3_REQUIRED_VISUAL_IDS.join(" and ")}`;
+  return `Visual 3D QA failed: ${summary.passed}/${summary.total} canaries passed (${need}). Fix the real visibility / grouping problem (the target must be visible, not hidden behind opaque outer tissue, and anatomically correct). Failing canaries:\n${summary.failed.map(visualFailureLine).join("\n")}`;
+}
+
+/** After the text QA of Layer 3 passed, the 3D result must also look right in a real browser. */
+async function layer3VisualGate(ctx: Ctx, spec: LayerSpec, qa: QaOutcome): Promise<QaOutcome> {
+  if (spec.stepName !== LAYER3_STEP || !qa.ok) return qa;
+  const outcome = await visualBatch(ctx, spec.stepName, "after", VISUAL_CANARIES);
+  if (visualInconclusive(outcome)) {
+    ctx.log(`${spec.stepName}: visual QA inconclusive, not gating on it`);
+    return qa;
+  }
+  const failure = layer3VisualFailure(outcome.results);
+  return failure === null ? qa : { ...qa, ok: false, failure };
+}
+
+function edgeExpectedDescription(query: string): string {
+  return `The anatomical structure(s) requested by ${JSON.stringify(query)} clearly visible and framed, on the requested side, NOT hidden behind opaque outer tissue`;
+}
+
+interface EdgeVisual {
+  /** Queries that were judged conclusively. */
+  readonly sampled: ReadonlySet<string>;
+  readonly passed: ReadonlySet<string>;
+  readonly failed: readonly VisualCheckResult[];
+}
+
+const NO_EDGE_VISUAL: EdgeVisual = { sampled: new Set<string>(), passed: new Set<string>(), failed: [] };
+
+/** Judges up to 3 newly passing edge cases in the real app. */
+async function edgeVisualCheck(ctx: Ctx, round: number, qa: QaOutcome): Promise<EdgeVisual> {
+  if (!qa.ok) return NO_EDGE_VISUAL;
+  const sample = qa.extraResults.filter((result) => result.passed).slice(0, MAX_EDGE_VISUAL_SAMPLES);
+  if (sample.length === 0) return NO_EDGE_VISUAL;
+  const queries = sample.map((result) => ({ id: result.id, query: result.query, expectedDescription: edgeExpectedDescription(result.query) }));
+  const outcome = await visualBatch(ctx, `round-${round}`, "after", queries);
+  if (visualInconclusive(outcome)) return NO_EDGE_VISUAL;
+  const summary = summarizeVisualBatch(outcome.results);
+  const failedIds = new Set(summary.failed.map((result) => result.queryId));
+  const passedQueries = sample.filter((result) => !failedIds.has(result.id)).map((result) => result.query);
+  return { sampled: new Set(sample.map((result) => result.query)), passed: new Set(passedQueries), failed: summary.failed };
+}
+
 // ---- promotion ----------------------------------------------------------------------------------------
 
 interface PromotionResult {
@@ -214,8 +334,67 @@ interface PromotionResult {
   readonly note: string;
 }
 
-/** Commit + tag, then (unless --local-only) push and require the SonarQube Cloud gate. Undoes a failed promotion. */
-async function promote(ctx: Ctx, tag: string, message: string, preSha: string): Promise<PromotionResult> {
+function canFixSonarIssues(sonar: SonarGateResult): boolean {
+  return sonar.issues > 0 && sonar.issueDetails.length > 0;
+}
+
+/**
+ * One Tirion attempt at the open SonarQube issues: fix, re-run the whole QA gate, then commit and push.
+ * Returns the new HEAD sha, or undefined when the attempt produced nothing promotable (tree restored).
+ */
+async function sonarFixAttempt(
+  ctx: Ctx,
+  tag: string,
+  retry: number,
+  sonar: SonarGateResult,
+  extra: readonly EvalEntry[],
+  pushedShas: string[],
+): Promise<string | undefined> {
+  const { config } = ctx;
+  ctx.log(`SonarQube: Tirion fix retry ${retry}/${MAX_SONAR_FIX_RETRIES} for ${sonar.issueDetails.length} issue(s)`);
+  const worker = await runTirionBuild(config.repoRoot, sonarFixPrompt(sonar.issueDetails), FIXER_TIMEOUT_MS, workerOpts(ctx));
+  await abortIfSignalled(ctx);
+  if (!worker.ok || !(await gitStatusDirty(config.repoRoot))) {
+    ctx.log(`SonarQube fix retry ${retry}: ${worker.ok ? "no changes were made" : `worker ended ${worker.status}`}`);
+    await gitRollback(config.repoRoot);
+    return undefined;
+  }
+  const qa = await qaGate(ctx, extra);
+  await abortIfSignalled(ctx);
+  if (!qa.ok) {
+    ctx.log(`SonarQube fix retry ${retry}: QA failed (${qa.failure.split("\n", 1)[0] ?? ""}); stopping retries`);
+    await gitRollback(config.repoRoot);
+    return undefined;
+  }
+  const sha = await gitCommitAndTag(config.repoRoot, `shift: fix sonar issues for ${tag} (retry ${retry})`, tag);
+  const pushed = await gitPushWithTags(config.repoRoot);
+  if (!pushed.ok) {
+    ctx.log(`SonarQube fix retry ${retry}: push failed: ${pushed.output}`);
+    await gitResetTo(config.repoRoot, pushedShas[pushedShas.length - 1] ?? sha, tag);
+    return undefined;
+  }
+  pushedShas.push(sha);
+  return sha;
+}
+
+/** Reverts every pushed commit, newest first, and pushes the reverts. True when every revert applied. */
+async function revertPushed(ctx: Ctx, pushedShas: readonly string[]): Promise<boolean> {
+  let allReverted = true;
+  let anyReverted = false;
+  for (const sha of [...pushedShas].reverse()) {
+    if (await gitRevert(ctx.config.repoRoot, sha)) anyReverted = true;
+    else allReverted = false;
+  }
+  if (anyReverted) await gitPushWithTags(ctx.config.repoRoot);
+  return allReverted;
+}
+
+/**
+ * Commit + tag, then (unless --local-only) push and require the SonarQube Cloud gate. While SonarQube reports
+ * open issues, Tirion gets up to 2 fix retries (each re-checked by the full QA gate and pushed). A promotion that
+ * still fails is undone by reverting every pushed commit.
+ */
+async function promote(ctx: Ctx, tag: string, message: string, preSha: string, extra: readonly EvalEntry[] = []): Promise<PromotionResult> {
   const { config } = ctx;
   const sha = await gitCommitAndTag(config.repoRoot, message, tag);
   if (config.localOnly) {
@@ -227,19 +406,29 @@ async function promote(ctx: Ctx, tag: string, message: string, preSha: string): 
     return { ok: false, sha: preSha, sonarStatus: "push_failed", sonarIssues: -1, note: `push failed: ${pushed.output}` };
   }
   ctx.log(`pushed ${sha.slice(0, 8)}; waiting for SonarQube Cloud`);
-  const sonar = await checkSonarCloudGate(sha, SONAR_TIMEOUT_MS, { signal: ctx.signal });
-  if (sonar.ok) {
-    return { ok: true, sha, sonarStatus: sonar.status, sonarIssues: sonar.issues, note: sonar.message };
+  const pushedShas = [sha];
+  let sonar = await checkSonarCloudGate(sha, SONAR_TIMEOUT_MS, { signal: ctx.signal });
+  let retries = 0;
+  while (!sonar.ok && canFixSonarIssues(sonar) && retries < MAX_SONAR_FIX_RETRIES) {
+    retries += 1;
+    const fixSha = await sonarFixAttempt(ctx, tag, retries, sonar, extra, pushedShas);
+    if (fixSha === undefined) break;
+    ctx.log(`pushed sonar fix ${fixSha.slice(0, 8)}; waiting for SonarQube Cloud`);
+    sonar = await checkSonarCloudGate(fixSha, SONAR_TIMEOUT_MS, { signal: ctx.signal });
   }
-  ctx.log(`SonarQube Cloud gate failed (${sonar.message}); reverting ${sha.slice(0, 8)}`);
-  const reverted = await gitRevert(config.repoRoot, sha);
-  if (reverted) await gitPushWithTags(config.repoRoot);
+  const latestSha = pushedShas[pushedShas.length - 1] ?? sha;
+  if (sonar.ok) {
+    const note = retries === 0 ? sonar.message : `${sonar.message} (after ${retries} SonarQube fix retr${retries === 1 ? "y" : "ies"})`;
+    return { ok: true, sha: latestSha, sonarStatus: sonar.status, sonarIssues: 0, note };
+  }
+  ctx.log(`SonarQube Cloud gate failed (${sonar.message}); reverting ${pushedShas.length} pushed commit(s)`);
+  const reverted = await revertPushed(ctx, pushedShas);
   return {
     ok: false,
-    sha,
+    sha: latestSha,
     sonarStatus: sonar.status,
     sonarIssues: sonar.issues,
-    note: `sonar gate failed: ${sonar.message}${reverted ? " (commit reverted)" : " (REVERT FAILED, inspect manually)"}`,
+    note: `sonar gate failed: ${sonar.message}${reverted ? " (commits reverted)" : " (REVERT FAILED, inspect manually)"}`,
   };
 }
 
@@ -297,6 +486,8 @@ async function baselineJob(ctx: Ctx): Promise<{ readonly passed: number; readonl
   const ruler = aggregateResults(results);
   const tag = "shift-00-baseline";
   const sha = await gitTagHead(config.repoRoot, tag, "shift baseline: Fixed Ruler before any shift change");
+  const visual = await visualBatch(ctx, tag, "before", VISUAL_CANARIES);
+  const visualSummary = summarizeVisualBatch(visual.results);
   const qa: QaOutcome = { ok: true, infra: false, failure: "", checks: undefined, ruler, rulerResults: results, extraResults: [] };
   recordCheckpoint(ctx, {
     stepName: tag,
@@ -308,10 +499,13 @@ async function baselineJob(ctx: Ctx): Promise<{ readonly passed: number; readonl
     sonarIssues: 0,
     edgePassed: 0,
     edgeTotal: 0,
-    summary: `baseline ${ruler.passed}/${ruler.total}, avg F1 ${ruler.avgF1.toFixed(3)}`,
+    summary: `baseline ${ruler.passed}/${ruler.total}, avg F1 ${ruler.avgF1.toFixed(3)}, visual ${visualSummary.passed}/${visualSummary.total}`,
   });
-  await ctx.store.recordOmegaMemory(`Baseline Fixed Ruler: ${ruler.passed}/${ruler.total}, avg F1 ${ruler.avgF1.toFixed(3)}`, ["shift", "baseline"]);
-  ctx.log(`baseline: ${ruler.passed}/${ruler.total} passed`);
+  await ctx.store.recordOmegaMemory(
+    `Baseline Fixed Ruler: ${ruler.passed}/${ruler.total}, avg F1 ${ruler.avgF1.toFixed(3)}; visual ${visualSummary.passed}/${visualSummary.total}`,
+    ["shift", "baseline"],
+  );
+  ctx.log(`baseline: ${ruler.passed}/${ruler.total} passed, visual ${visualSummary.passed}/${visualSummary.total}`);
   return { passed: ruler.passed, total: ruler.total };
 }
 
@@ -327,7 +521,7 @@ interface LayerSpec {
 const LAYERS: readonly LayerSpec[] = [
   { jobKey: "step-1-layer1-groups", stepName: "step-1-layer1-groups", tag: "shift-01-layer1", prompt: layer1Prompt() },
   { jobKey: "step-2-layer2-aliases", stepName: "step-2-layer2-aliases", tag: "shift-02-layer2", prompt: layer2Prompt() },
-  { jobKey: "step-3-layer3-resolver", stepName: "step-3-layer3-resolver", tag: "shift-03-layer3", prompt: layer3Prompt() },
+  { jobKey: LAYER3_STEP, stepName: LAYER3_STEP, tag: "shift-03-layer3", prompt: layer3Prompt() },
 ];
 
 interface StepResult {
@@ -340,11 +534,14 @@ async function layerStep(ctx: Ctx, spec: LayerSpec): Promise<StepResult> {
   const preSha = await gitHeadSha(config.repoRoot);
   let prompt = spec.prompt;
   let qa: QaOutcome = qaFailure("worker did not run");
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
-    ctx.log(`${spec.stepName}: Tirion build worker (attempt ${attempt}/2)`);
-    const worker = await runTirionBuild(config.repoRoot, prompt, STEP_TIMEOUT_MS, { signal: ctx.signal, log: ctx.log });
+  const maxAttempts = spec.stepName === LAYER3_STEP ? LAYER3_MAX_ATTEMPTS : DEFAULT_MAX_ATTEMPTS;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    ctx.log(`${spec.stepName}: Tirion build worker (attempt ${attempt}/${maxAttempts})`);
+    const worker = await runTirionBuild(config.repoRoot, prompt, STEP_TIMEOUT_MS, workerOpts(ctx));
     await abortIfSignalled(ctx);
     qa = worker.ok ? await qaGate(ctx) : qaFailure(`Tirion worker ${worker.status} (exit ${worker.exitCode}): ${worker.summary}\n${worker.stderr.slice(-1500)}`);
+    await abortIfSignalled(ctx);
+    qa = await layer3VisualGate(ctx, spec, qa);
     await abortIfSignalled(ctx);
     if (qa.ok || qa.infra) break;
     ctx.log(`${spec.stepName}: QA failed: ${qa.failure.split("\n", 1)[0] ?? ""}`);
@@ -353,7 +550,7 @@ async function layerStep(ctx: Ctx, spec: LayerSpec): Promise<StepResult> {
 
   if (!qa.ok) {
     await gitRollback(config.repoRoot);
-    ctx.log(`${spec.stepName}: rolled back (${qa.infra ? "evaluator unavailable" : "QA failed twice"})`);
+    ctx.log(`${spec.stepName}: rolled back (${qa.infra ? "evaluator unavailable" : `QA failed ${maxAttempts} times`})`);
     if (!qa.infra) {
       recordCheckpoint(ctx, { stepName: spec.stepName, tag: null, sha: preSha, qa, promoted: false, sonarStatus: "", sonarIssues: 0, edgePassed: 0, edgeTotal: 0, summary: `rolled back: ${qa.failure.split("\n", 1)[0] ?? ""}` });
     }
@@ -478,7 +675,7 @@ async function stressJob(ctx: Ctx, round: number): Promise<StressResult> {
   const previous = previousStressQueries(ctx);
   const names = await loadCatalogNames(config.repoRoot);
   const prompt = stressGenerationPrompt({ category, round, previousQueries: previous, sampleNames: sampleNames(names, 160, round * 7919) });
-  const generated = await runClaudePrompt(prompt, CLAUDE_TIMEOUT_MS, { signal: ctx.signal, log: ctx.log });
+  const generated = await runClaudePrompt(prompt, CLAUDE_TIMEOUT_MS, workerOpts(ctx));
   if (!generated.ok) throw new Error(`stress generation failed: ${generated.summary || generated.stderr.slice(-300)}`);
   const entries = parseGeneratedQueries(generated.text, round, category, previous, names);
   if (entries.length === 0) throw new Error("stress generation produced no usable new queries");
@@ -544,7 +741,7 @@ async function fixJob(ctx: Ctx, round: number, stress: StressResult): Promise<Fi
     for (const cluster of clusters) {
       ctx.log(`round ${round}: fixer for cluster "${cluster.name}" (${cluster.items.length} failure(s))`);
       const base = fixerPrompt({ cluster: cluster.name, failures: cluster.items });
-      const worker = await runTirionBuild(config.repoRoot, extra === undefined ? base : retryPrompt(base, extra), FIXER_TIMEOUT_MS, { signal: ctx.signal, log: ctx.log });
+      const worker = await runTirionBuild(config.repoRoot, extra === undefined ? base : retryPrompt(base, extra), FIXER_TIMEOUT_MS, workerOpts(ctx));
       await abortIfSignalled(ctx);
       if (!worker.ok) ctx.log(`round ${round}: fixer "${cluster.name}" ended ${worker.status}: ${worker.summary.slice(0, 200)}`);
     }
@@ -572,6 +769,15 @@ async function fixJob(ctx: Ctx, round: number, stress: StressResult): Promise<Fi
     await abortIfSignalled(ctx);
   }
 
+  let visual = await edgeVisualCheck(ctx, round, qa);
+  if (visual.failed.length > 0) {
+    ctx.log(`round ${round}: ${visual.failed.length} edge case(s) failed the Vision Judge, one retry with the visual critique`);
+    await runFixers(`Visual 3D QA failed for newly passing edge cases:\n${visual.failed.map(visualFailureLine).join("\n")}`);
+    qa = await qaGate(ctx, edgeEntries);
+    await abortIfSignalled(ctx);
+    visual = await edgeVisualCheck(ctx, round, qa);
+  }
+
   const best = store.bestPromotedCheckpoint(config.runId);
   const edgePassed = qa.extraResults.filter((result) => result.passed).length;
   const rulerImproved =
@@ -590,12 +796,15 @@ async function fixJob(ctx: Ctx, round: number, stress: StressResult): Promise<Fi
     return { promoted: false, note: why };
   }
 
-  const promotion = await promote(ctx, tag, `shift: round ${round} fixes (${stress.category}); ruler ${qa.ruler.passed}/${qa.ruler.total}, edge ${edgePassed}/${edgeEntries.length}`, preSha);
+  const promotion = await promote(ctx, tag, `shift: round ${round} fixes (${stress.category}); ruler ${qa.ruler.passed}/${qa.ruler.total}, edge ${edgePassed}/${edgeEntries.length}`, preSha, edgeEntries);
   if (!promotion.ok) {
     await gitRollback(config.repoRoot);
     markBugs("rolled_back", undefined, undefined);
   } else {
-    const nowPassing = new Set(qa.extraResults.filter((result) => result.passed).map((result) => result.query));
+    // A bug counts as fixed once it passed the text QA and, when it was in the visual sample, the Vision Judge too.
+    const nowPassing = new Set(
+      qa.extraResults.filter((result) => result.passed && (!visual.sampled.has(result.query) || visual.passed.has(result.query))).map((result) => result.query),
+    );
     markBugs("fixed", promotion.sha, nowPassing);
   }
   recordCheckpoint(ctx, {
@@ -639,7 +848,7 @@ export async function runShift(config: ShiftConfig, store: ShiftStore, signal: A
   if (existed && !config.resume && !config.baselineOnly) {
     throw new Error(`Run "${config.runId}" already exists. Pass --resume to continue it or choose a new --run-id.`);
   }
-  const run = store.getOrCreateRun(config.runId, {
+  store.getOrCreateRun(config.runId, {
     durationMinutes: config.durationMinutes,
     maxRounds: config.maxRounds,
     minRoundIntervalSec: config.minRoundIntervalSec,
@@ -660,7 +869,8 @@ export async function runShift(config: ShiftConfig, store: ShiftStore, signal: A
   }
 
   store.setRunStatus(config.runId, "running");
-  const deadline = Date.parse(run.startedAt) + config.durationMinutes * 60_000;
+  // Every continuous run (fresh or resumed) gets the full requested wall-clock duration.
+  const deadline = Date.now() + config.durationMinutes * 60_000;
 
   try {
     await runJob(ctx, "step-0-baseline", "shift-00-baseline", () => baselineJob(ctx));

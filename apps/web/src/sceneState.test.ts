@@ -34,6 +34,14 @@ describe("applyCommand", () => {
     expect(state.camera?.target).toEqual({ kind: "frame", names: ["Skull.s", "Mandible.s"] });
   });
 
+  it("isolate and fade_others replace a stale selection with the kept names", () => {
+    for (const type of ["isolate", "fade_others"] as const) {
+      const stale = selectNames(initialSceneState, ["Femur.l"]);
+      const state = applyCommand(stale, { type, names: ["Heart.t", "Heart.t", "Aorta.t"] });
+      expect(state.selectedNames).toEqual(["Heart.t", "Aorta.t"]);
+    }
+  });
+
   it("fade_others keeps names opaque, fades the rest and frames the kept names", () => {
     const state = applyCommand(initialSceneState, { type: "fade_others", names: ["Femur.l"] });
     const visibility = createVisibilityResolver(state);
@@ -49,7 +57,7 @@ describe("applyCommand", () => {
     const visibility = createVisibilityResolver(state);
     expect(visibility("Femur.l")).toBe("hidden");
     expect(visibility("Femur.r")).toBe("visible");
-    expect(state.selectedNames).toEqual([]);
+    expect(state.selectedNames).toEqual(["Femur.r"]);
   });
 
   it("show brings a hidden name back, even inside an isolation", () => {
@@ -123,7 +131,7 @@ describe("api scene state and labels", () => {
       { type: "set_view", preset: "anterior" },
     ]);
     expect(toApiSceneState(state)).toEqual({
-      selectedNames: [],
+      selectedNames: ["Skull.s"],
       isolatedNames: ["Skull.s"],
       hiddenNames: ["Mandible.s"],
       faded: false,

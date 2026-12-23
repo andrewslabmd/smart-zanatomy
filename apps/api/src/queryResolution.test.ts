@@ -194,7 +194,10 @@ describe("handleChat deterministic fallback", () => {
     for (const runner of [empty, invented]) {
       const outcome = await handleChat({ message }, catalog, runner);
       expect(outcome.status).toBe(200);
-      expect(outcome.body.commands).toEqual([{ type: "focus", names }]);
+      expect(outcome.body.commands).toEqual([
+        { type: "fade_others", names },
+        { type: "focus", names },
+      ]);
       expect(outcome.body.matchedRawNames).toEqual(names);
       for (const command of outcome.body.commands) {
         if ("names" in command) for (const name of command.names) expect(catalog.names.has(name)).toBe(true);
@@ -430,7 +433,10 @@ describe("misspelled, phonetic and foreign requests", () => {
   it("falls back to the catalog when the model emits nothing for a misspelled request", async () => {
     const empty: ClaudeRunner = () => Promise.resolve(JSON.stringify({ reply: "No match.", commands: [] }));
     const outcome = await handleChat({ message: "focus on the pitutary gland" }, typoCatalog, empty);
-    expect(outcome.body.commands).toEqual([{ type: "focus", names: ["Pituitary gland.s"] }]);
+    expect(outcome.body.commands).toEqual([
+      { type: "fade_others", names: ["Pituitary gland.s"] },
+      { type: "focus", names: ["Pituitary gland.s"] },
+    ]);
     const faded = await handleChat({ message: "fade everything except the hipocampus" }, typoCatalog, empty);
     expect(faded.body.commands).toEqual([{ type: "fade_others", names: ["Hippocampus.l", "Hippocampus.r"] }]);
   });
@@ -460,6 +466,7 @@ describe("compound requests: one verb and one selection per clause", () => {
 
   const trigeminal = { type: "isolate", names: ["Trigeminal nerve (V).r"] };
   const motorRoot = { type: "focus", names: ["Motor root of trigeminal nerve.r"] };
+  const fadeMotorRoot = { type: "fade_others", names: motorRoot.names };
 
   it.each([
     "isoliere den rechten Nervus trigeminus und zoome dann auf seine motorische Wurzel",
@@ -468,7 +475,8 @@ describe("compound requests: one verb and one selection per clause", () => {
     "aisla el nervio trigémino derecho y luego enfoca su raíz motora",
     "isole le nerf trigéminal droit puis zoome sur sa racine motrice",
   ])("gives each clause its own verb and resolves a part of the earlier entity: %s", (message) => {
-    expect(nervePlan(message)?.commands).toEqual([trigeminal, motorRoot]);
+    expect(nervePlan(message)?.commands).toEqual([trigeminal, fadeMotorRoot, motorRoot]);
+    expect(nervePlan(message)?.command).toEqual(trigeminal);
   });
 
   it("reads a pronoun as a part of the previous entity and keeps its laterality", () => {
@@ -478,20 +486,28 @@ describe("compound requests: one verb and one selection per clause", () => {
     expect(phrases[1]?.context).toEqual(phrases[0]?.concepts);
     expect(nervePlan("isolate the left trigeminal nerve then zoom on its sensory root")?.commands).toEqual([
       { type: "isolate", names: ["Trigeminal nerve (V).l"] },
+      { type: "fade_others", names: ["Sensory root of trigeminal nerve.l"] },
       { type: "focus", names: ["Sensory root of trigeminal nerve.l"] },
     ]);
   });
 
   it("falls back to the phrase alone when no name fits the earlier entity as well", () => {
     expect(nervePlan("show the heart and then isolate its femur")?.commands).toEqual([
+      { type: "fade_others", names: ["Heart.t"] },
       { type: "focus", names: ["Heart.t"] },
       { type: "isolate", names: ["Femur.l", "Femur.r"] },
     ]);
   });
 
+  const heartThenHideLiver = [
+    { type: "fade_others", names: ["Heart.t"] },
+    { type: "focus", names: ["Heart.t"] },
+    { type: "hide", names: ["Liver.s"] },
+  ];
+
   it.each([
-    ["show the heart and hide the liver", [{ type: "focus", names: ["Heart.t"] }, { type: "hide", names: ["Liver.s"] }]],
-    ["muestra el corazón y oculta el hígado", [{ type: "focus", names: ["Heart.t"] }, { type: "hide", names: ["Liver.s"] }]],
+    ["show the heart and hide the liver", heartThenHideLiver],
+    ["muestra el corazón y oculta el hígado", heartThenHideLiver],
     ["hide the heart and the liver", [{ type: "hide", names: ["Heart.t", "Liver.s"] }]],
     ["show only the heart and the liver", [{ type: "isolate", names: ["Heart.t", "Liver.s"] }]],
     ["show the heart and the liver only", [{ type: "isolate", names: ["Heart.t", "Liver.s"] }]],
@@ -635,7 +651,7 @@ describe("compound requests: one verb and one selection per clause", () => {
         nerveCatalog,
         empty,
       );
-      expect(outcome.body.commands).toEqual([trigeminal, motorRoot]);
+      expect(outcome.body.commands).toEqual([trigeminal, fadeMotorRoot, motorRoot]);
       expect(outcome.body.matchedRawNames).toEqual([...trigeminal.names, ...motorRoot.names]);
     });
   });

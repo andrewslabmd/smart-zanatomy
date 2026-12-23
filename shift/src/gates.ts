@@ -170,12 +170,21 @@ export async function gitPushWithTags(repoRoot: string): Promise<{ readonly ok: 
 
 // ---- SonarQube Cloud --------------------------------------------------------------------------------
 
+export interface SonarIssueDetail {
+  readonly rule: string;
+  readonly severity: string;
+  readonly component: string;
+  readonly line: number | null;
+  readonly message: string;
+}
+
 export interface SonarGateResult {
   readonly ok: boolean;
   readonly status: string;
   readonly issues: number;
   readonly revision: string;
   readonly message: string;
+  readonly issueDetails: readonly SonarIssueDetail[];
 }
 
 export interface SonarDeps {
@@ -200,6 +209,45 @@ export async function readSonarTokenFromKeychain(): Promise<string> {
 const analysesSchema = z.object({ analyses: z.array(z.object({ revision: z.string().optional() })).default([]) });
 const gateSchema = z.object({ projectStatus: z.object({ status: z.string() }) });
 const issuesSchema = z.object({ total: z.number() });
+const issueDetailsSchema = z.object({
+  total: z.number(),
+  issues: z
+    .array(
+      z.object({
+        rule: z.string(),
+        severity: z.string(),
+        component: z.string(),
+        line: z.number().optional(),
+        message: z.string(),
+      }),
+    )
+    .default([]),
+});
+
+const MAX_SONAR_ISSUE_DETAILS = 50;
+
+/** Fetches up to 50 open issues with their locations; the project-key prefix is stripped from each component. */
+async function fetchIssueDetails(
+  fetchImpl: typeof fetch,
+  token: string,
+  signal: AbortSignal | undefined,
+): Promise<readonly SonarIssueDetail[]> {
+  const detail = await sonarGet(
+    fetchImpl,
+    token,
+    `issues/search?componentKeys=${SONAR_PROJECT_KEY}&resolved=false&ps=${MAX_SONAR_ISSUE_DETAILS}`,
+    issueDetailsSchema,
+    signal,
+  );
+  const prefix = `${SONAR_PROJECT_KEY}:`;
+  return detail.issues.slice(0, MAX_SONAR_ISSUE_DETAILS).map((issue) => ({
+    rule: issue.rule,
+    severity: issue.severity,
+    component: issue.component.startsWith(prefix) ? issue.component.slice(prefix.length) : issue.component,
+    line: issue.line ?? null,
+    message: issue.message,
+  }));
+}
 
 async function sonarGet<T>(fetchImpl: typeof fetch, token: string, path: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>, signal?: AbortSignal): Promise<T> {
   const response = await fetchImpl(`${SONAR_BASE_URL}/${path}`, {
@@ -221,14 +269,16 @@ export async function checkSonarCloudGate(expectedRevision: string, timeoutMs: n
   try {
     token = await (deps.tokenProvider ?? readSonarTokenFromKeychain)();
   } catch (error) {
-    return { ok: false, status: "NO_TOKEN", issues: -1, revision: "", message: error instanceof Error ? error.message : "token unavailable" };
+    return { ok: false, status: "NO_TOKEN", issues: -1, revision: "", message: error instanceof Error ? error.message : "token unavailable", issueDetails: [] };
   }
 
   const deadline = Date.now() + timeoutMs;
   let latestRevision = "";
   let lastError = "";
   for (;;) {
-    if (deps.signal?.aborted === true) return { ok: false, status: "ABORTED", issues: -1, revision: latestRevision, message: "aborted" };
+    if (deps.signal?.aborted === true) {
+      return { ok: false, status: "ABORTED", issues: -1, revision: latestRevision, message: "aborted", issueDetails: [] };
+    }
     try {
       const analyses = await sonarGet(fetchImpl, token, `project_analyses/search?project=${SONAR_PROJECT_KEY}&ps=1`, analysesSchema, deps.signal);
       latestRevision = analyses.analyses[0]?.revision ?? "";
@@ -238,7 +288,7 @@ export async function checkSonarCloudGate(expectedRevision: string, timeoutMs: n
       lastError = error instanceof Error ? error.message : String(error);
     }
     if (Date.now() + interval > deadline) {
-      return { ok: false, status: "TIMEOUT", issues: -1, revision: latestRevision, message: `timed out: ${lastError}` };
+      return { ok: false, status: "TIMEOUT", issues: -1, revision: latestRevision, message: `timed out: ${lastError}`, issueDetails: [] };
     }
     await new Promise<void>((resolve) => setTimeout(resolve, interval));
   }
@@ -254,14 +304,23 @@ export async function checkSonarCloudGate(expectedRevision: string, timeoutMs: n
     );
     const status = gate.projectStatus.status;
     const ok = status === "OK" && issues.total === 0;
+    const issueDetails = issues.total > 0 ? await fetchIssueDetails(fetchImpl, token, deps.signal) : [];
     return {
       ok,
       status,
       issues: issues.total,
       revision: latestRevision,
       message: ok ? "quality gate OK, 0 open issues" : `quality gate ${status}, ${issues.total} open issue(s)`,
+      issueDetails,
     };
   } catch (error) {
-    return { ok: false, status: "ERROR", issues: -1, revision: latestRevision, message: error instanceof Error ? error.message : String(error) };
+    return {
+      ok: false,
+      status: "ERROR",
+      issues: -1,
+      revision: latestRevision,
+      message: error instanceof Error ? error.message : String(error),
+      issueDetails: [],
+    };
   }
 }

@@ -58,6 +58,8 @@ const SHOW_TYPES = ["isolate", "focus", "show"] as const;
 const ISOLATE_TYPES = ["isolate", "focus"] as const;
 const FOCUS_TYPES = ["focus", "isolate"] as const;
 const FADE_TYPES = ["fade_others"] as const;
+/** Deep structures must be shown with the surroundings faded (or isolated): an opaque `show` can never pass. */
+const REVEAL_DEEP_TYPES = ["fade_others", "isolate"] as const;
 
 const HEART_TERMS = ["heart", "cardiac", "atrium", "atria", "ventricle", "aortic valve", "mitral", "tricuspid", "coronary"] as const;
 const SKULL_TERMS = ["skull", "cranium", "cranial", "frontal bone", "parietal bone", "occipital bone", "temporal bone", "sphenoid", "ethmoid", "mandible", "maxilla", "zygomatic"] as const;
@@ -81,12 +83,12 @@ export const FIXED_RULER: readonly RulerEntry[] = [
   entry("exact-3", "exact", "focus the left clavicle", FOCUS_TYPES, ["clavicle"], 1, "l"),
   entry("exact-4", "exact", "show the sternum", SHOW_TYPES, ["sternum"], 1, null),
 
-  entry("groups-1", "groups", "show the heart", SHOW_TYPES, HEART_TERMS, 2, null),
-  entry("groups-2", "groups", "isolate the brain", ISOLATE_TYPES, ["brain", "cerebr", "cerebell", "midbrain", "pons", "medulla", "gyrus"], 2, null),
-  entry("groups-3", "groups", "show the skull", SHOW_TYPES, SKULL_TERMS, 2, null),
+  entry("groups-1", "groups", "show the heart", REVEAL_DEEP_TYPES, HEART_TERMS, 6, null),
+  entry("groups-2", "groups", "isolate the brain", ISOLATE_TYPES, ["brain", "cerebr", "cerebell", "midbrain", "pons", "medulla", "gyrus"], 8, null),
+  entry("groups-3", "groups", "show the skull", REVEAL_DEEP_TYPES, SKULL_TERMS, 8, null),
   entry("groups-4", "groups", "isolate the liver", ISOLATE_TYPES, ["liver", "hepatic"], 2, null),
-  entry("groups-5", "groups", "show the left lung", SHOW_TYPES, ["lung", "bronch", "pulmonary"], 2, "l"),
-  entry("groups-6", "groups", "isolate the rotator cuff", ISOLATE_TYPES, ["supraspinatus", "infraspinatus", "teres minor", "subscapularis"], 2, null),
+  entry("groups-5", "groups", "show the left lung", REVEAL_DEEP_TYPES, ["lung", "bronch", "pulmonary"], 4, "l"),
+  entry("groups-6", "groups", "isolate the rotator cuff", ISOLATE_TYPES, ["supraspinatus", "infraspinatus", "teres minor", "subscapularis"], 4, null),
 
   entry("synonyms-1", "synonyms", "show the kneecap", SHOW_TYPES, ["patella"], 1, null),
   entry("synonyms-2", "synonyms", "isolate the collarbone", ISOLATE_TYPES, ["clavicle"], 1, null),
