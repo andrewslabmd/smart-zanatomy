@@ -36,9 +36,20 @@ export interface QueryAnalysis {
   phrases: QueryPhrase[];
 }
 
+/**
+ * French "côté" (a side) and "côte" (a rib) differ only by their accents, which normalisation erases. The
+ * accented form is read as the word "side" first, so "des deux côtés" is a laterality and not the ribs.
+ */
+const FRENCH_SIDE_WORD = /(?<![\p{L}\p{M}])c[oô]té(s?)(?![\p{L}\p{M}])/giu;
+
 /** Lower-case and strip diacritics so "pulmón" and "pulmon" are the same word. */
 export function normalizeText(text: string): string {
-  return text.normalize("NFD").replace(/\p{M}+/gu, "").toLowerCase();
+  return text
+    .normalize("NFC")
+    .replace(FRENCH_SIDE_WORD, " side$1 ")
+    .normalize("NFD")
+    .replace(/\p{M}+/gu, "")
+    .toLowerCase();
 }
 
 export function tokenize(text: string): string[] {
@@ -58,7 +69,7 @@ const STOP_WORDS = new Set([
   "me", "mi", "mis", "te", "se", "su", "sus", "favor", "porfavor", "puedes", "podrias", "quiero", "todo", "todos",
   "todas", "resto", "demas", "solo", "solamente", "estructura", "estructuras", "os", "as", "um", "uma", "do", "da",
   "dos", "das", "no", "na", "nos", "nas", "il", "gli", "le", "di", "della", "delle", "dei", "degli", "del", "alla",
-  "sul", "sulla", "tutto", "tutti", "tutte", "pelo", "pela", "pelos", "pelas", "uns", "umas", "eu", "voce",
+  "sul", "sulla", "dal", "dalla", "dallo", "dai", "dagli", "dalle", "tutto", "tutti", "tutte", "pelo", "pela", "pelos", "pelas", "uns", "umas", "eu", "voce",
   // French
   "les", "des", "du", "au", "aux", "dans", "sur", "pour", "avec", "moi", "tout", "tous", "toutes", "seulement",
   "structure", "svp", "stp", "plait", "s", "l", "d", "j",
@@ -112,6 +123,7 @@ const RIGHT: Stems = { exact: ["right", "rechts", "droit", "droite", "destra", "
 const BILATERAL: Stems = {
   exact: [
     "both", "ambos", "ambas", "ambo", "ambi", "entrambi", "entrambe", "beide", "beiden", "deux", "each", "either",
+    "two", "dois", "duas", "due", "zwei", "chaque", "chacun", "chacune", "cada", "jede", "jeden", "jeder", "jedes", "ogni",
   ],
   prefixes: ["bilater", "beidseit", "ambilater"],
 };
@@ -119,6 +131,9 @@ const BILATERAL: Stems = {
 /** Words that only name a side ("both sides", "ambos lados") and so are not part of the structure's name. */
 const SIDE_NOUNS = new Set([
   "side", "sides", "lado", "lados", "lato", "lati", "seite", "seiten", "laterality",
+  // "in the left hemisphere" only says which side; raw names carry the side, never the word "hemisphere".
+  "hemisphere", "hemispheres", "hemisferio", "hemisferios", "emisfero", "emisferi", "hemispherium", "hemispharen",
+  "hemisphare", "hemisphaere", "hemispheric",
 ]);
 
 function matchesStems(token: string, stems: Stems): boolean {
@@ -291,7 +306,7 @@ const GLOSSARY: readonly { stems: readonly string[]; en: readonly string[] }[] =
   { stems: ["vertebr", "wirbel"], en: ["vertebra"] },
   { stems: ["costilla", "cote", "costola", "costela", "rippe"], en: ["rib", "costal"] },
   { stems: ["esternon", "sterno", "brustbein"], en: ["sternum"] },
-  { stems: ["femur", "fémur"], en: ["femur"] },
+  { stems: ["femur", "fémur", "femor"], en: ["femur"] },
   { stems: ["humero", "humerus"], en: ["humerus"] },
   { stems: ["rotula", "rotule", "rotola", "kniescheibe"], en: ["patella"] },
   { stems: ["rodilla", "genou", "ginocchio", "joelho", "knie"], en: ["knee", "patell"] },
@@ -406,6 +421,10 @@ const GLOSSARY: readonly { stems: readonly string[]; en: readonly string[] }[] =
   { stems: ["faringe", "pharynx", "rachen"], en: ["pharynx", "pharyngeal"] },
   { stems: ["amigdal", "amygdale", "tonsilla", "mandeln"], en: ["tonsil", "amygdala"] },
   { stems: ["timo", "thym"], en: ["thymus"] },
+  // Tubes named by an eponym or by another word for "tube": the raw names say "auditory tube" / "uterine tube".
+  { stems: ["trompe", "trompa", "tromba", "tuba", "tubo", "rohre"], en: ["tube", "tuba"] },
+  { stems: ["eustach", "eustaqu", "auditiv", "audit", "uditiv", "pharyngotympan", "faringotimpan", "pharyngotymp"], en: ["auditory"] },
+  { stems: ["fallop", "falop", "eileiter"], en: ["uterine"] },
   // The pituitary gland is catalogued by its two lobes; "pituitary" alone designates both.
   { stems: ["hipofis", "hypophys", "ipofisi", "pituitar"], en: ["pituitary", "hypophys", "adenohypophys", "neurohypophys"] },
   { stems: ["adenohipofis", "adenohypophys", "adenoipofisi"], en: ["adenohypophys"] },
@@ -509,6 +528,60 @@ export function isQualifierConcept(concept: readonly string[]): boolean {
 }
 
 /**
+ * Clinical abbreviations and eponyms for structures the raw names spell out in full or under another term
+ * ("IVC" is the inferior vena cava, "LAD" the anterior interventricular artery, Broca's area the opercular
+ * and triangular parts of the inferior frontal gyrus). A key is one normalised token. Each expansion is a
+ * phrase of its own (a list of concepts, each concept a set of alternative word starts); an alias with several
+ * expansions designates the union of them. Names are never listed here, only the words that find them.
+ */
+interface EntityAlias {
+  keys: readonly string[];
+  /** Laterality the abbreviation itself carries ("LCA" is the left coronary artery). */
+  side?: Side;
+  expansions: readonly (readonly (readonly string[])[])[];
+}
+
+const ENTITY_ALIASES: readonly EntityAlias[] = [
+  { keys: ["lad"], expansions: [[["anterior"], ["interventricular"], ["artery", "arteries"]]] },
+  { keys: ["lcx", "lcxa"], expansions: [[["circumflex"], ["artery", "arteries"], ["heart", "cardiac"]]] },
+  { keys: ["rca"], side: "r", expansions: [[["coronary"], ["artery", "arteries"]]] },
+  { keys: ["lca"], side: "l", expansions: [[["coronary"], ["artery", "arteries"]]] },
+  { keys: ["ivc"], expansions: [[["inferior"], ["vena"], ["cava"]]] },
+  { keys: ["svc"], expansions: [[["superior"], ["vena"], ["cava"]]] },
+  { keys: ["cca"], expansions: [[["common"], ["carotid"], ["artery", "arteries"]]] },
+  { keys: ["ica"], expansions: [[["internal"], ["carotid"], ["artery", "arteries"]]] },
+  { keys: ["eca"], expansions: [[["external"], ["carotid"], ["artery", "arteries"]]] },
+  { keys: ["acl"], expansions: [[["anterior"], ["cruciate"], ["ligament"]]] },
+  { keys: ["pcl"], expansions: [[["posterior"], ["cruciate"], ["ligament"]]] },
+  { keys: ["mcl"], expansions: [[["tibial"], ["collateral"], ["ligament"]]] },
+  { keys: ["lcl"], expansions: [[["fibular"], ["collateral"], ["ligament"]]] },
+  { keys: ["tmj"], expansions: [[["temporomandibular"], ["joint"]]] },
+  { keys: ["achilles", "achille", "aquiles"], expansions: [[["calcaneal"], ["tendon"]]] },
+  {
+    keys: ["broca", "brocas"],
+    expansions: [
+      [["opercular"], ["part"], ["inferior"], ["frontal"], ["gyrus"]],
+      [["triangular"], ["part"], ["inferior"], ["frontal"], ["gyrus"]],
+    ],
+  },
+];
+
+const ALIAS_BY_KEY = new Map<string, EntityAlias>(
+  ENTITY_ALIASES.flatMap((alias) => alias.keys.map((key): [string, EntityAlias] => [normalizeText(key), alias])),
+);
+
+/** Every combination of one expansion per branching alias, each appended to the phrase's own concepts. */
+function expandBranches(base: readonly string[][], branches: readonly EntityAlias[]): string[][][] {
+  let variants: string[][][] = [base.map((concept) => [...concept])];
+  for (const alias of branches) {
+    variants = variants.flatMap((variant) =>
+      alias.expansions.map((expansion) => [...variant, ...expansion.map((concept) => [...concept])]),
+    );
+  }
+  return variants;
+}
+
+/**
  * Multi-word terms that raw names express with one word of their own ("anterior pituitary" is the
  * adenohypophysis). Every group of `parts` must be met by some token of the phrase; those tokens, and the
  * `absorbs` words that merely repeat the part's category ("lobe"), are then replaced by one concept.
@@ -567,6 +640,8 @@ interface AnalysedPhrase extends QueryPhrase {
   bilateral: boolean;
   /** A possessive pronoun refers back to an entity named earlier. */
   anaphoric: boolean;
+  /** Aliases with several expansions: the phrase designates the union of one expansion per alias. */
+  branches: readonly EntityAlias[];
 }
 
 function analysePhrase(tokens: readonly string[]): AnalysedPhrase {
@@ -574,12 +649,23 @@ function analysePhrase(tokens: readonly string[]): AnalysedPhrase {
   let bilateral = false;
   let anaphoric = false;
   const concepts: string[][] = [];
+  const branches: EntityAlias[] = [];
   const seen = new Set<string>();
   const compounds = findCompounds(tokens);
   for (const [position, token] of tokens.entries()) {
     const compound = compounds.concepts.get(position);
     if (compound !== undefined) concepts.push(compound);
     if (compounds.consumed.has(position)) continue;
+    const alias = ALIAS_BY_KEY.get(token);
+    if (alias !== undefined) {
+      if (seen.has(token)) continue;
+      seen.add(token);
+      if (alias.side !== undefined) sides.add(alias.side);
+      const [only, ...rest] = alias.expansions;
+      if (only !== undefined && rest.length === 0) concepts.push(...only.map((concept) => [...concept]));
+      else branches.push(alias);
+      continue;
+    }
     if (PRONOUNS.has(token)) {
       anaphoric = true;
       continue;
@@ -602,7 +688,7 @@ function analysePhrase(tokens: readonly string[]): AnalysedPhrase {
   }
   // Both sides named (or asked for) means no side filter at all.
   const only = sides.size === 1 && !bilateral ? [...sides][0] : undefined;
-  return { side: only ?? null, concepts, sides, bilateral, anaphoric };
+  return { side: only ?? null, concepts, sides, bilateral, anaphoric, branches };
 }
 
 /** Verb tokens carry no anatomical meaning. */
@@ -672,7 +758,7 @@ export function analyseQuery(message: string): QueryAnalysis {
     if (intent !== "fade_others") {
       lastIntent = detectIntent(tokens.filter((token) => !ONLY_WORDS.has(token))) ?? lastIntent;
     }
-    if (phrase.concepts.length === 0) {
+    if (phrase.concepts.length === 0 && phrase.branches.length === 0) {
       for (const side of phrase.sides) pending.add(side);
       pendingBilateral ||= phrase.bilateral;
       continue;
@@ -685,14 +771,19 @@ export function analyseQuery(message: string): QueryAnalysis {
     const side = sides.size === 1 && !bilateral ? ([...sides][0] ?? null) : null;
     let phraseIntent = intent === "fade_others" ? intent : (lastIntent ?? intent);
     if (scopedToSelection && phraseIntent === "focus") phraseIntent = "isolate";
-    const entry: QueryPhrase = { side, concepts: phrase.concepts, intent: phraseIntent };
-    if (phrase.anaphoric && anchor !== null) {
-      entry.context = anchor.concepts;
-      if (sides.size === 0 && !bilateral) entry.side = anchor.side;
-    } else {
-      anchor = entry;
+    // An alias with several expansions (an eponym spanning several structures) gives one phrase per expansion.
+    let first = true;
+    for (const concepts of expandBranches(phrase.concepts, phrase.branches)) {
+      const entry: QueryPhrase = { side, concepts, intent: phraseIntent };
+      if (phrase.anaphoric && anchor !== null) {
+        entry.context = anchor.concepts;
+        if (sides.size === 0 && !bilateral) entry.side = anchor.side;
+      } else if (first) {
+        anchor = entry;
+      }
+      first = false;
+      phrases.push(entry);
     }
-    phrases.push(entry);
   }
   return { intent, phrases };
 }

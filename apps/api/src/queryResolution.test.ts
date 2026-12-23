@@ -716,3 +716,98 @@ describe("synonyms and qualifiers the raw names do not spell", () => {
     expect(planBrain("isolate the long anterior")).toBeNull();
   });
 });
+
+describe("clinical abbreviations and eponyms", () => {
+  const raw = [
+    "Anterior interventricular artery",
+    "Septal branches of anterior interventricular artery",
+    "Posterior interventricular artery",
+    "Circumflex artery of heart",
+    "Circumflex scapular artery.l",
+    "Left coronary artery",
+    "Right coronary artery",
+    "Right inferolateral branch of right coronary artery",
+    "Inferior vena cava (abdominal part)",
+    "Inferior vena cava (thoracic part)",
+    "Superior vena cava",
+    "Lateral caval nodes",
+    "Opercular part of inferior frontal gyrus.l",
+    "Opercular part of inferior frontal gyrus.r",
+    "Triangular part of inferior frontal gyrus.l",
+    "Triangular part of inferior frontal gyrus.r",
+    "Orbital part of  inferior frontal gyrus.l",
+    "Inferior frontal sulcus.l",
+    "Anterior cruciate ligament.l",
+    "Anterior cruciate ligament.r",
+    "Posterior cruciate ligament.l",
+    "Fibular collateral ligament.l",
+    "Calcaneal tendon.l",
+    "Calcaneal tendon.r",
+    "Internal carotid artery.l",
+    "External carotid artery.l",
+    "Left common carotid artery",
+    "Right common carotid artery",
+  ];
+  const clinical = new Catalog(raw.map((name, meshIndex): CatalogItem => ({ name, meshIndex, parentName: null })));
+  const planClinical = (message: string) => planDeterministicCommand(analyseQuery(message), clinical);
+  const namesOfPlan = (message: string) => [...((planClinical(message)?.command as { names: string[] } | undefined)?.names ?? [])].sort();
+
+  it.each([
+    ["isolate the LAD", "isolate", ["Anterior interventricular artery"]],
+    ["fade everything except the IVC", "fade_others", ["Inferior vena cava (abdominal part)", "Inferior vena cava (thoracic part)"]],
+    ["show the SVC", "focus", ["Superior vena cava"]],
+    ["isolate the LCx", "isolate", ["Circumflex artery of heart"]],
+    ["isolate the RCA", "isolate", ["Right coronary artery"]],
+    ["isolate the LCA", "isolate", ["Left coronary artery"]],
+    ["hide the ICA", "hide", ["Internal carotid artery.l"]],
+    ["isolate the right CCA", "isolate", ["Right common carotid artery"]],
+    ["isolate the left ACL", "isolate", ["Anterior cruciate ligament.l"]],
+    ["isolate the right ACL", "isolate", ["Anterior cruciate ligament.r"]],
+    ["show the PCL", "focus", ["Posterior cruciate ligament.l"]],
+    ["isolate the LCL", "isolate", ["Fibular collateral ligament.l"]],
+    ["isolate the Achilles tendon", "isolate", ["Calcaneal tendon.l", "Calcaneal tendon.r"]],
+  ])("resolves an abbreviation to the raw names that spell it out: %s", (message, type, names) => {
+    expect(planClinical(message)?.command.type).toBe(type);
+    expect(namesOfPlan(message)).toEqual(names);
+    for (const name of names) expect(clinical.names.has(name)).toBe(true);
+  });
+
+  it.each([
+    "fade everything except Broca's area in the left hemisphere",
+    "fade everything except Broca area on the left side",
+    "fade everything except the left Brocas area",
+  ])("reads an eponym as the union of the structures it spans, on the requested side: %s", (message) => {
+    const plan = planClinical(message);
+    expect(plan?.commands).toHaveLength(1);
+    expect(plan?.command.type).toBe("fade_others");
+    expect(namesOfPlan(message)).toEqual([
+      "Opercular part of inferior frontal gyrus.l",
+      "Triangular part of inferior frontal gyrus.l",
+    ]);
+  });
+
+  it("gives both sides of an eponym when no side is requested", () => {
+    expect(namesOfPlan("isolate Broca's area")).toHaveLength(4);
+  });
+
+  it("treats 'hemisphere' as a side noun, not as a structure word", () => {
+    const analysis = analyseQuery("isolate the left hemisphere of the femur");
+    expect(analysis.phrases).toHaveLength(1);
+    expect(analysis.phrases[0]?.side).toBe("l");
+    expect(analysis.phrases[0]?.concepts).toHaveLength(1);
+  });
+
+  it("lets the model's invented names fall back to the abbreviation reading", async () => {
+    const runner: ClaudeRunner = async () => JSON.stringify({ reply: "ok", commands: [{ type: "isolate", names: ["LAD"] }] });
+    const outcome = await handleChat({ message: "isolate the LAD" }, clinical, async (prompt) => {
+      expect(prompt).toContain("Anterior interventricular artery");
+      return runner(prompt);
+    });
+    expect(outcome.body.commands).toEqual([{ type: "isolate", names: ["Anterior interventricular artery"] }]);
+  });
+
+  it("offers the expanded entities as model candidates", () => {
+    const names = gatherCandidates("isolate the IVC", clinical).map((item) => item.name);
+    expect(names).toContain("Inferior vena cava (abdominal part)");
+  });
+});
