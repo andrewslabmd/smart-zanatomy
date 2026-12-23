@@ -3,23 +3,24 @@
  *
  * 1. Dump the hierarchy with headless Blender (the .blend is only read):
  *      blender --background data/raw/extracted/Z-Anatomy/Startup.blend \
- *        --python apps/api/src/knowledge/dumpCollections.py -- /tmp/z-anatomy-hierarchy.json
+ *        --python apps/api/src/knowledge/dumpCollections.py -- z-anatomy-hierarchy.json
+ *    (the dump is written to the system temp directory; only a bare *.json file name is accepted)
  *    (data/raw/extracted/Z-Anatomy comes from data/raw/Z-Anatomy.zip)
  * 2. Build the index, validating every member against the GLB node names:
- *      npx tsx apps/api/src/knowledge/generateGroups.ts [/tmp/z-anatomy-hierarchy.json]
+ *      npx tsx apps/api/src/knowledge/generateGroups.ts [z-anatomy-hierarchy.json]
  * The GLB is only read (its node names), never written.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadCatalog } from "../glbCatalog.js";
 import { buildGroupData, parseHierarchyDump, serializeGroupData } from "./buildGroups.js";
+import { resolveDumpPath } from "./dumpPath.js";
 import { GROUP_DATA_PATH } from "./groupIndex.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const GLB_PATH = path.join(REPO_ROOT, "data", "exported", "z-anatomy-raw.glb");
-const DEFAULT_DUMP_PATH = path.join(os.tmpdir(), "z-anatomy-hierarchy.json");
+const DEFAULT_DUMP_PATH = resolveDumpPath(undefined);
 
 export async function generateGroups(dumpPath = DEFAULT_DUMP_PATH, glbPath = GLB_PATH, outPath = GROUP_DATA_PATH): Promise<void> {
   const catalog = await loadCatalog(glbPath);
@@ -39,7 +40,9 @@ export async function generateGroups(dumpPath = DEFAULT_DUMP_PATH, glbPath = GLB
 }
 
 if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  generateGroups(process.argv[2]).catch((error: unknown) => {
+  Promise.resolve()
+    .then(() => generateGroups(resolveDumpPath(process.argv[2])))
+    .catch((error: unknown) => {
     console.error(error);
     process.exitCode = 1;
   });

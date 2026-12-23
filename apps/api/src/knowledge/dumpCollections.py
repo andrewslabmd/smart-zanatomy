@@ -1,7 +1,10 @@
 """Dumps the Z-Anatomy collection hierarchy (read only) to a deterministic JSON tree.
 
 Usage (the .blend is only read, never saved):
-  blender --background <Startup.blend> --python dumpCollections.py -- <out.json>
+  blender --background <Startup.blend> --python dumpCollections.py -- <out-name.json>
+
+<out-name.json> is a bare file name: the dump is always written inside the system temp directory
+(the same directory generateGroups.ts reads it from), never to an arbitrary path.
 
 Output:
   {"blender_version",
@@ -13,7 +16,10 @@ hierarchy in the parent chain of those group objects). Names are the exact raw B
 """
 
 import json
+import os
+import re
 import sys
+import tempfile
 
 import bpy
 
@@ -40,11 +46,22 @@ def dump_objects():
     return rows
 
 
+USAGE = "Usage: blender --background <file.blend> --python dumpCollections.py -- <out-name.json>"
+DUMP_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json")
+
+
+def resolve_out_path(name):
+    """Maps a bare *.json file name to a file inside the temp directory (no separators, no '..')."""
+    if name != os.path.basename(name) or ".." in name or not DUMP_NAME_PATTERN.fullmatch(name):
+        raise SystemExit(f"Invalid output name {name!r}: expected a bare *.json file name. {USAGE}")
+    return os.path.join(tempfile.gettempdir(), os.path.basename(name))
+
+
 def main():
     argv = sys.argv
     if "--" not in argv or len(argv) <= argv.index("--") + 1:
-        raise SystemExit("Usage: blender --background <file.blend> --python dumpCollections.py -- <out.json>")
-    out_path = argv[argv.index("--") + 1]
+        raise SystemExit(USAGE)
+    out_path = resolve_out_path(argv[argv.index("--") + 1])
     scene_col = bpy.context.scene.collection
     data = {
         "blender_version": bpy.app.version_string,
