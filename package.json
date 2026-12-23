@@ -6,13 +6,15 @@
   "license": "MIT",
   "workspaces": [
     "apps/web",
-    "apps/api"
+    "apps/api",
+    "shift"
   ],
   "scripts": {
     "dev": "concurrently -n api,web -c blue,green \"npm run dev -w apps/api\" \"npm run dev -w apps/web\"",
-    "build": "npm run build -w apps/api && npm run build -w apps/web",
-    "typecheck": "npm run typecheck -w apps/api && npm run typecheck -w apps/web",
-    "test": "npm run test -w apps/api && npm run test -w apps/web"
+    "build": "npm run build -w apps/api && npm run build -w apps/web && npm run build -w shift",
+    "typecheck": "npm run typecheck -w apps/api && npm run typecheck -w apps/web && npm run typecheck -w shift",
+    "test": "npm run test -w apps/api && npm run test -w apps/web && npm run test -w shift",
+    "shift": "npm run start -w shift --"
   },
   "devDependencies": {
     "concurrently": "^9.1.0"
