@@ -68,6 +68,7 @@ export function planDeterministicCommand(
   // Every phrase is acted on with the verb of its own clause ("isolate X, then zoom on Y"); consecutive
   // phrases that share a verb make one command.
   const runs: { intent: Intent; names: Set<string>; solid: boolean; paired: boolean }[] = [];
+  const listed = exactList(analysis, catalog, groups);
   analysis.phrases.forEach((phrase, index) => {
     const intent = phrase.intent ?? analysis.intent;
     const grouped = groups?.phrases[index]?.names;
@@ -78,7 +79,7 @@ export function planDeterministicCommand(
       run = { intent, names: new Set<string>(), solid: true, paired: true };
       runs.push(run);
     }
-    run.solid &&= grouped !== undefined;
+    run.solid &&= grouped !== undefined || listed !== null;
     run.paired &&= grouped !== undefined || exactPairedNames(phrase, catalog).length > 0;
     for (const name of names) run.names.add(name);
   });
@@ -173,6 +174,31 @@ export function expandToGroups(commands: readonly SceneCommand[], groups: GroupR
   });
 }
 
+/**
+ * The raw names of a plain showing request that lists several structures, each exactly the name of some
+ * catalog structure ("show the A and the B"), all of them vessels or nerves. Such a list is fully understood,
+ * so nothing around it is asked for: it is isolated, where fading the surroundings would leave deep vessels
+ * and nerves behind translucent outer tissue. Null for a single structure, for any structure that is not a
+ * vessel or nerve, for any phrase that is not exactly understood, for another verb, and for a part of an
+ * earlier structure ("its motor root").
+ */
+function exactList(analysis: QueryAnalysis, catalog: Catalog, groups?: GroupResolution): Set<string> | null {
+  if (analysis.phrases.length < 2) return null;
+  const plain = analysis.phrases.every(
+    (phrase) => (phrase.intent ?? analysis.intent) === "focus" && (phrase.context === undefined || phrase.context.length === 0),
+  );
+  if (!plain) return null;
+  const names = groundedNames(analysis, catalog, groups);
+  return names !== null && names.size >= 2 && [...names].every(isConduit) ? names : null;
+}
+
+/** Vessels and nerves: thin, deep structures that outer tissue (muscle, fascia, skin) hides when merely faded. */
+const CONDUIT_WORD = /\b(?:arter(?:y|ies)|veins?|nerves?|vessels?|plexus|plexuses|trunks?)\b/i;
+
+function isConduit(rawName: string): boolean {
+  return CONDUIT_WORD.test(rawName);
+}
+
 /** The exact raw names of a phrase naming a paired structure on both sides; [] for anything else. */
 function exactPairedNames(phrase: QueryPhrase, catalog: Catalog): string[] {
   const names = catalog.resolveExactEntity(phrase, MAX_NAMES_PER_PHRASE).map((item) => item.name);
@@ -200,6 +226,7 @@ export function solidifyFocus(
     const paired = grouped === undefined && catalog !== undefined ? exactPairedNames(phrase, catalog) : [];
     for (const name of grouped ?? paired) solid.add(name);
   });
+  for (const name of catalog === undefined ? [] : (exactList(analysis, catalog, groups) ?? [])) solid.add(name);
   if (solid.size === 0) return [...commands];
   const converted: SceneCommand[] = commands.map((command) =>
     command.type === "fade_others" && command.names.some((name) => solid.has(name))

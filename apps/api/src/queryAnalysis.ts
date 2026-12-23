@@ -397,6 +397,13 @@ const GLOSSARY: readonly { stems: readonly string[]; en: readonly string[] }[] =
   { stems: ["court", "corto", "curto", "corta", "curta", "kurz"], en: ["short", "brevis", "brev"] },
   { stems: ["long", "largo", "lungo", "comprido", "lang"], en: ["long", "longus", "longissimus"] },
   { stems: ["superficial", "superficiel", "superficiale", "oberflach"], en: ["superficial"] },
+  // Latin / foreign qualifiers of vessels and nerves ("carotis communis"): the raw names spell them in English.
+  // Whole words as stems: "communicans" (communicating) is a different word and must not read as "common".
+  { stems: ["communis", "commune", "communes", "comune", "comun", "comum", "gemeinsam"], en: ["common", "communis"] },
+  { stems: ["extern", "estern"], en: ["external", "externus"] },
+  { stems: ["intern"], en: ["internal", "internus"] },
+  { stems: ["magn"], en: ["great", "magnus"] },
+  { stems: ["parv"], en: ["small", "lesser", "parvus"] },
   { stems: ["proximal", "prossimale"], en: ["proximal"] },
   { stems: ["distal", "distale"], en: ["distal"] },
   { stems: ["apical", "apice", "apex"], en: ["apical", "apex"] },
