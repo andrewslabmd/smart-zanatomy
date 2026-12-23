@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { extractTerms, gatherCandidates, handleChat, type ClaudeRunner } from "./assistant.js";
 import { planDeterministicCommand } from "./deterministicCommand.js";
 import { Catalog, type CatalogItem } from "./glbCatalog.js";
-import { analyseQuery, detectIntent, normalizeText, sideOfToken, tokenize } from "./queryAnalysis.js";
+import { analyseQuery, detectIntent, normalizeText, sideOfToken, tokenize, wordVariants } from "./queryAnalysis.js";
 
 const NAMES = [
   "Inferior temporal gyrus.l",
@@ -497,6 +497,70 @@ describe("compound requests: one verb and one selection per clause", () => {
     ["show the heart and the liver only", [{ type: "isolate", names: ["Heart.t", "Liver.s"] }]],
   ])("does not apply one verb to every entity of: %s", (message, commands) => {
     expect(nervePlan(message)?.commands).toEqual(commands);
+  });
+
+  describe("an entity together with a named part of it", () => {
+    const arteryNames = [
+      "Iliolumbar artery.l",
+      "Iliolumbar artery.r",
+      "Lumbar branch of iliolumbar artery.l",
+      "Lumbar branch of iliolumbar artery.r",
+      "Iliac branch of iliolumbar artery.l",
+      "Lumbar arteries",
+      "Femur.l",
+    ];
+    const arteryCatalog = new Catalog(arteryNames.map((name, meshIndex): CatalogItem => ({ name, meshIndex, parentName: null })));
+    const arteryPlan = (message: string) => planDeterministicCommand(analyseQuery(message), arteryCatalog);
+    const both = [{ type: "isolate", names: ["Iliolumbar artery.l", "Lumbar branch of iliolumbar artery.l"] }];
+
+    it.each([
+      "isoliere die linke Arteria iliolumbalis zusammen mit ihrem Ramus lumbalis",
+      "isolate the left iliolumbar artery together with its lumbar branch",
+      "isolate the left iliolumbar artery along with its lumbar branch",
+      "isolate the left iliolumbar artery as well as its lumbar branch",
+      "isolate the left iliolumbar artery with its lumbar branch",
+      "isolate the left iliolumbar artery including its lumbar branch",
+      "aísla la arteria iliolumbar izquierda junto con su rama lumbar",
+      "isoliere die linke Arteria iliolumbalis samt ihrem Ramus lumbalis",
+      "isoliere die linke Arteria iliolumbalis mit ihrem Ramus lumbalis",
+    ])("selects the entity and its part: %s", (message) => {
+      expect(arteryPlan(message)?.commands).toEqual(both);
+    });
+
+    it("reads a together-with connective as a phrase boundary and the pronoun as a part of the first entity", () => {
+      const phrases = analyseQuery("isoliere die linke Arteria iliolumbalis zusammen mit ihrem Ramus lumbalis").phrases;
+      expect(phrases).toHaveLength(2);
+      expect(phrases[1]?.side).toBe("l");
+      expect(phrases[1]?.context).toEqual(phrases[0]?.concepts);
+    });
+
+    it("keeps the connective words out of the plain term search", () => {
+      const terms = extractTerms("isoliere die linke Arteria iliolumbalis zusammen mit ihrem Ramus lumbalis");
+      for (const word of ["zusammen", "mit", "ihrem"]) expect(terms).not.toContain(word);
+    });
+
+    it("maps Latin adjective endings onto the English raw-name words", () => {
+      expect(wordVariants("lumbalis")).toEqual(expect.arrayContaining(["lumbar"]));
+      expect(wordVariants("iliolumbalis")).toEqual(expect.arrayContaining(["iliolumbar"]));
+      expect(wordVariants("scapularis")).toContain("scapular");
+      expect(wordVariants("opticus")).toContain("optic");
+    });
+
+    it("does not split a plain 'with' that is not followed by a possessive", () => {
+      expect(analyseQuery("show the iliolumbar artery with the femur").phrases).toHaveLength(1);
+    });
+
+    it("builds both names from the catalog when the model returns only the part", async () => {
+      const onlyPart: ClaudeRunner = () =>
+        Promise.resolve(JSON.stringify({ reply: "ok", commands: [{ type: "isolate", names: ["Lumbar branch of iliolumbar artery.l"] }] }));
+      const outcome = await handleChat(
+        { message: "isoliere die linke Arteria iliolumbalis zusammen mit ihrem Ramus lumbalis" },
+        arteryCatalog,
+        onlyPart,
+      );
+      expect(outcome.body.matchedRawNames).toEqual(expect.arrayContaining(["Lumbar branch of iliolumbar artery.l"]));
+      for (const name of outcome.body.matchedRawNames) expect(arteryCatalog.names.has(name)).toBe(true);
+    });
   });
 
   it("keeps a single command for a single-verb request", () => {

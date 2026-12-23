@@ -72,6 +72,10 @@ const STOP_WORDS = new Set([
 /** Words that end one clause and start the next, whether they join entities or order two commands. */
 const CONJUNCTIONS = new Set([
   "and", "y", "e", "et", "und", "o", "ou", "or", "oder", "plus", "ademas", "also",
+  // Accompanying a structure with another one ("X together with Y", "X as well as Y", "X including Y")
+  "together", "along", "well", "including", "include", "zusammen", "sowie", "samt", "mitsamt", "inklusive", "einschliesslich",
+  "auch", "ebenfalls", "junto", "juntos", "juntas", "juntamente", "tambien", "incluyendo", "incluido", "incluindo",
+  "ensemble", "ainsi", "insieme", "compreso", "incluso", "inclusive", "including", "inclus", "incluant",
   // Sequencing ("isolate X, then zoom on Y")
   "then", "afterwards", "dann", "danach", "anschliessend", "luego", "despues", "entonces", "puis", "ensuite",
   "poi", "depois",
@@ -83,6 +87,9 @@ const PRONOUNS = new Set([
   "ihrer", "ihres", "dessen", "deren", "su", "sus", "son", "sa", "ses", "leur", "leurs", "suo", "sua", "suoi",
   "sue", "seu", "seus", "suas",
 ]);
+
+/** Prepositions meaning "with": they join two entities when a possessive pronoun follows ("X with its branch"). */
+const WITH_WORDS = new Set(["with", "mit", "con", "avec", "com", "mitsamt", "samt"]);
 
 /** Words that restrict the scene to the named structures ("show only X"); they scope the whole request. */
 const ONLY_WORDS = new Set(["only", "solo", "solamente", "seulement", "nur", "somente", "soltanto"]);
@@ -327,7 +334,8 @@ const GLOSSARY: readonly { stems: readonly string[]; en: readonly string[] }[] =
   { stems: ["motorisch", "moteur", "motric", "motriz", "motora", "motore", "motori"], en: ["motor"] },
   { stems: ["sensori", "sensitiv", "sensibil"], en: ["sensory"] },
   { stems: ["wurzel", "raiz", "racine", "radice", "radici"], en: ["root"] },
-  { stems: ["zweig", "rama", "ramo", "branche"], en: ["branch", "ramus"] },
+  { stems: ["zweig", "rama", "ramo", "branche", "rameau", "ramus", "rami", "ast", "aste", "aeste"], en: ["branch", "ramus"] },
+  { stems: ["lombar", "lombaire", "lombare", "lumbal"], en: ["lumbar"] },
   { stems: ["ojo", "oeil", "occhio", "olho", "auge"], en: ["eye", "eyeball", "ocular"] },
   { stems: ["oreja", "oido", "oreille", "orecchio", "orelha", "ohr"], en: ["ear", "auricle", "auricular"] },
   { stems: ["nariz", "nez", "naso", "nase"], en: ["nose", "nasal"] },
@@ -424,6 +432,13 @@ export function wordVariants(word: string): string[] {
     variants.add(`${word.slice(0, -1)}a`);
   }
   if (word.length > 3 && word.endsWith("ae")) variants.add(`${word.slice(0, -2)}a`);
+  // Latin adjectives ("lumbalis", "scapularis", "opticus") against the English / anglicised raw names.
+  if (word.length > 5 && word.endsWith("alis")) {
+    variants.add(word.slice(0, -2));
+    variants.add(`${word.slice(0, -4)}ar`);
+  }
+  if (word.length > 5 && word.endsWith("aris")) variants.add(word.slice(0, -2));
+  if (word.length > 5 && word.endsWith("icus")) variants.add(word.slice(0, -2));
   if (word.length > 3 && word.endsWith("a")) variants.add(`${word.slice(0, -1)}um`);
   if (word.length > 3 && (word.endsWith("o") || word.endsWith("a") || word.endsWith("e"))) {
     variants.add(word.slice(0, -1));
@@ -522,8 +537,10 @@ function splitPhrases(message: string): string[][] {
   const phrases: string[][] = [];
   for (const chunk of normalizeText(message).split(/[,;]+/)) {
     let current: string[] = [];
-    for (const token of chunk.split(/[^a-z0-9]+/).filter((word) => word.length > 0)) {
-      if (CONJUNCTIONS.has(token)) {
+    const chunkTokens = chunk.split(/[^a-z0-9]+/).filter((word) => word.length > 0);
+    for (const [index, token] of chunkTokens.entries()) {
+      const nextToken = chunkTokens[index + 1];
+      if (CONJUNCTIONS.has(token) || (WITH_WORDS.has(token) && nextToken !== undefined && PRONOUNS.has(nextToken))) {
         if (current.length > 0) phrases.push(current);
         current = [];
       } else {
