@@ -5,10 +5,9 @@
   "buildCommand": "npm run build -w apps/api && npm run build -w apps/web",
   "outputDirectory": "apps/web/dist",
   "functions": {
-    "api/[...path].mjs": {
+    "api/app.mjs": {
       "includeFiles": "data/knowledge/**",
-      "maxDuration": 60,
-      "memory": 1024
+      "maxDuration": 60
     }
   },
   "redirects": [
@@ -16,6 +15,12 @@
       "source": "/api/model/z-anatomy-raw.glb",
       "destination": "https://pub-430d3dfc464442a3bccebbe2133dbb62.r2.dev/z-anatomy-raw.glb",
       "permanent": false
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "/api/app"
     }
   ]
 }
