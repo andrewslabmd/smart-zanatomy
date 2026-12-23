@@ -165,6 +165,15 @@ const NAMED_LABELS = {
   show: "Show",
 } as const;
 
+/** Most names the selection pill spells out; longer selections show the first name and a count. */
+const SELECTION_PILL_NAMES = 2;
+
+/** What the selection pill shows: a pair is spelled out in full so both structures can be read at a glance. */
+export function describeSelection(names: readonly string[]): { label: string; extra: number } {
+  if (names.length <= SELECTION_PILL_NAMES) return { label: names.join(" · "), extra: 0 };
+  return { label: names[0] ?? "", extra: names.length - 1 };
+}
+
 /** Short label for a command pill, e.g. `Isolate · Femur.l +2`. */
 export function describeCommand(command: SceneCommand): string {
   switch (command.type) {

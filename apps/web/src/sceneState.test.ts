@@ -7,6 +7,7 @@ import {
   computeCameraGoal,
   createVisibilityResolver,
   describeCommand,
+  describeSelection,
   easeInOutCubic,
   fitDistance,
   initialSceneState,
@@ -138,6 +139,16 @@ describe("api scene state and labels", () => {
       viewPreset: "anterior",
     });
     expect(toApiSceneState(applyCommand(initialSceneState, { type: "fade_others", names: ["a"] })).faded).toBe(true);
+  });
+
+  it("spells out a pair in the selection pill and counts longer selections", () => {
+    expect(describeSelection(["Femur.l"])).toEqual({ label: "Femur.l", extra: 0 });
+    expect(describeSelection(["Anterior segment of eyeball.l", "Posterior segment of eyeball.l"])).toEqual({
+      label: "Anterior segment of eyeball.l · Posterior segment of eyeball.l",
+      extra: 0,
+    });
+    expect(describeSelection(["Femur.l", "Femur.r", "Patella.l"])).toEqual({ label: "Femur.l", extra: 2 });
+    expect(describeSelection([])).toEqual({ label: "", extra: 0 });
   });
 
   it("describes commands for pills", () => {

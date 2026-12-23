@@ -798,6 +798,29 @@ function namesEntity(phrase: AnalysedPhrase): boolean {
   return phrase.concepts.length > 0 || phrase.branches.length > 0;
 }
 
+/** A clause made only of qualifier words ("anterior", "superior"): no structure of its own, it waits for a head noun. */
+function isQualifierOnly(phrase: AnalysedPhrase): boolean {
+  return phrase.branches.length === 0 && !phrase.anaphoric && phrase.concepts.length > 0 && phrase.concepts.every(isQualifierConcept);
+}
+
+/**
+ * Coordinated qualifiers share the head of the last one ("the anterior and posterior segments of the eyeball",
+ * "superior and inferior vena cava"): a clause of qualifiers only, directly followed by a clause that has both a
+ * qualifier and a head, receives the head concepts of that clause. A qualifier-only clause that is not followed by
+ * such a parallel clause is left as it was.
+ */
+function shareCoordinatedHead(clauses: readonly Clause[]): void {
+  for (let position = clauses.length - 2; position >= 0; position--) {
+    const clause = clauses[position];
+    if (clause === undefined || !isQualifierOnly(clause.phrase)) continue;
+    const next = clauses[position + 1];
+    if (next === undefined || next.phrase.branches.length > 0 || next.phrase.anaphoric) continue;
+    const head = next.phrase.concepts.filter((concept) => !isQualifierConcept(concept));
+    if (head.length === 0 || head.length === next.phrase.concepts.length) continue;
+    clause.phrase.concepts.push(...head.map((concept) => [...concept]));
+  }
+}
+
 /**
  * A clause that only names a side ("... the left optic nerve and the right") refers back to the entity before
  * it when no structure follows it, or when it names the side the entity does not have yet. Otherwise its side
@@ -883,6 +906,7 @@ export function analyseQuery(message: string): QueryAnalysis {
   const unsided: EntityGroup[] = [];
   let previousIntent: Intent | null = null;
   const clauses: Clause[] = splitPhrases(entityText(message, intent)).map((tokens) => ({ tokens, phrase: analysePhrase(tokens) }));
+  shareCoordinatedHead(clauses);
   for (const [position, clause] of clauses.entries()) {
     const { tokens, phrase } = clause;
     if (intent !== "fade_others") {

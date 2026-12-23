@@ -6,6 +6,7 @@ import {
   applyCommands,
   initialSceneState,
   requestCamera,
+  describeSelection,
   selectNames,
   toApiSceneState,
   type SceneCommand,
@@ -55,6 +56,7 @@ export default function App() {
   }, []);
 
   const selected = sceneState.selectedNames;
+  const selectionSummary = describeSelection(selected);
   const selectedList = [...selected];
 
   const send = useCallback(
@@ -99,8 +101,8 @@ export default function App() {
 
       {selected.length > 0 && (
         <div className="glass selection-pill" role="status" aria-live="polite" title={selected.join(", ")}>
-          <span className="selection-pill-name selectable">{selected[0]}</span>
-          {selected.length > 1 && <span className="selection-pill-extra">+{selected.length - 1}</span>}
+          <span className="selection-pill-name selectable">{selectionSummary.label}</span>
+          {selectionSummary.extra > 0 && <span className="selection-pill-extra">+{selectionSummary.extra}</span>}
         </div>
       )}
 
