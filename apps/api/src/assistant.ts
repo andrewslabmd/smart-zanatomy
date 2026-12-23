@@ -55,6 +55,7 @@ export function buildPrompt(request: ChatRequest, candidateNames: readonly strin
     '  {"type":"set_view","preset":"anterior"|"posterior"|"left"|"right"|"superior"|"inferior"}',
     "Rules:",
     "- Every entry in \"names\" must be copied character-for-character from CANDIDATE_RAW_NAMES. Never invent, translate, normalise or edit a name; suffixes such as .l, .r, .s, .g, .t are part of the raw name.",
+    "- When the user names a whole organ, region or group, every CANDIDATE_RAW_NAMES entry that is a part, lobe, segment, subdivision or component of it counts as a fit: return all of those names in the command instead of none.",
     "- If nothing in CANDIDATE_RAW_NAMES fits the request, say so in the reply and return no commands for it.",
     "- Questions that do not ask to change the view get \"commands\": [].",
     "- \"reply\" is a concise, accurate plain-text answer (at most about 120 words).",
