@@ -88,12 +88,15 @@ export function applyCommand(state: SceneState, command: SceneCommand): SceneSta
         { kind: "frame", names: command.names },
       );
     case "fade_others":
-      return {
-        ...state,
-        othersMode: "fade",
-        keepNames: unique(command.names),
-        hiddenNames: without(state.hiddenNames, command.names),
-      };
+      return requestCamera(
+        {
+          ...state,
+          othersMode: "fade",
+          keepNames: unique(command.names),
+          hiddenNames: without(state.hiddenNames, command.names),
+        },
+        { kind: "frame", names: command.names },
+      );
     case "hide":
       return {
         ...state,
@@ -102,8 +105,11 @@ export function applyCommand(state: SceneState, command: SceneCommand): SceneSta
       };
     case "show":
       return reveal(state, command.names);
-    case "show_all":
-      return { ...state, hiddenNames: [], keepNames: [], othersMode: "visible" };
+    case "show_all": {
+      const next: SceneState = { ...state, hiddenNames: [], keepNames: [], othersMode: "visible" };
+      // Leaving an isolation/fade returns the orbit target to the whole body; otherwise the camera stays put.
+      return state.othersMode !== "visible" ? requestCamera(next, { kind: "reset" }) : next;
+    }
     case "reset_camera":
       return requestCamera({ ...state, selectedNames: [], viewPreset: null }, { kind: "reset" });
     case "set_view":

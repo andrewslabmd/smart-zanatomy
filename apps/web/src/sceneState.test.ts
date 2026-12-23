@@ -34,12 +34,12 @@ describe("applyCommand", () => {
     expect(state.camera?.target).toEqual({ kind: "frame", names: ["Skull.s", "Mandible.s"] });
   });
 
-  it("fade_others keeps names opaque and fades the rest without moving the camera", () => {
+  it("fade_others keeps names opaque, fades the rest and frames the kept names", () => {
     const state = applyCommand(initialSceneState, { type: "fade_others", names: ["Femur.l"] });
     const visibility = createVisibilityResolver(state);
     expect(visibility("Femur.l")).toBe("visible");
     expect(visibility("Heart.t")).toBe("faded");
-    expect(state.camera).toBeNull();
+    expect(state.camera?.target).toEqual({ kind: "frame", names: ["Femur.l"] });
   });
 
   it("hide wins over isolation and drops the name from the selection", () => {
@@ -71,6 +71,26 @@ describe("applyCommand", () => {
     expect(visibility("Heart.t")).toBe("visible");
     expect(visibility("Liver.t")).toBe("visible");
     expect(state.selectedNames).toEqual(["Femur.l"]);
+  });
+
+  it("show_all after isolation or fade resets the camera and keeps the selection", () => {
+    for (const type of ["isolate", "fade_others"] as const) {
+      let state = selectNames(initialSceneState, ["Femur.l"]);
+      state = applyCommand(state, { type, names: ["Femur.l"] });
+      const before = state.camera?.id ?? 0;
+      state = applyCommand(state, { type: "show_all" });
+      expect(state.camera?.target).toEqual({ kind: "reset" });
+      expect(state.camera?.id).toBe(before + 1);
+      expect(state.selectedNames).toEqual(["Femur.l"]);
+      expect(state.othersMode).toBe("visible");
+    }
+  });
+
+  it("show_all while already visible leaves the camera unchanged", () => {
+    const before = applyCommand(initialSceneState, { type: "set_view", preset: "left" });
+    const after = applyCommand(before, { type: "show_all" });
+    expect(after.camera).toBe(before.camera);
+    expect(applyCommand(initialSceneState, { type: "show_all" }).camera).toBeNull();
   });
 
   it("reset_camera clears selection and view preset", () => {

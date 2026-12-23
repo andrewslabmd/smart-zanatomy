@@ -28,7 +28,7 @@ import {
 } from "./sceneState";
 
 const ANTERIOR: Vec3 = [0, 0, 1];
-const TRANSITION_MS = 700;
+const TRANSITION_MS = 450;
 
 interface ViewerProps {
   registry: ModelRegistry | null;
@@ -48,7 +48,7 @@ export function Viewer({ registry, state, isDark, aoEnabled, onPick }: ViewerPro
         toneMappingExposure: 1.0,
         preserveDrawingBuffer: true,
       }}
-      camera={{ fov: 35, near: 0.01, far: 100, position: [0, 1, 4] }}
+      camera={{ fov: 35, near: 0.002, far: 100, position: [0, 1, 4] }}
       onCreated={({ gl }) => {
         // Shadows are re-rendered on demand (model load / visibility changes), not every frame.
         gl.shadowMap.autoUpdate = false;
@@ -64,7 +64,7 @@ export function Viewer({ registry, state, isDark, aoEnabled, onPick }: ViewerPro
           <GroundShadow bounds={registry.framingBounds} isDark={isDark} />
         </>
       )}
-      <CameraRig registry={registry} request={state.camera} />
+      <CameraRig registry={registry} request={state.camera} activeNames={activeNames(state)} />
       {aoEnabled && (
         <ErrorBoundary>
           <EffectComposer multisampling={0}>
@@ -76,6 +76,11 @@ export function Viewer({ registry, state, isDark, aoEnabled, onPick }: ViewerPro
       )}
     </Canvas>
   );
+}
+
+/** Structures the camera should stay centred on while others are isolated or faded. */
+function activeNames(state: SceneState): readonly string[] | null {
+  return state.othersMode !== "visible" && state.keepNames.length > 0 ? state.keepNames : null;
 }
 
 /** Offline studio IBL: RoomEnvironment prefiltered with PMREMGenerator (no HDRI download). */
@@ -215,21 +220,32 @@ function toTuple(v: THREE.Vector3): Vec3 {
   return [v.x, v.y, v.z];
 }
 
+/**
+ * Applies any residual damping (panOffset / sphericalDelta) in one update so it can't drift
+ * `controls.target` after we move it programmatically.
+ */
+function flushControls(controls: { enableDamping: boolean; update: () => unknown }): void {
+  controls.enableDamping = false;
+  controls.update();
+  controls.enableDamping = true;
+}
+
 function resolveGoal(
   request: CameraRequest,
   registry: ModelRegistry,
   camera: THREE.PerspectiveCamera,
   orbitTarget: THREE.Vector3,
   aspect: number,
+  activeNames: readonly string[] | null,
 ): CameraGoal | null {
   const { target } = request;
   switch (target.kind) {
     case "reset":
       return registry.framingBounds ? computeCameraGoal(registry.framingBounds, ANTERIOR, camera.fov, aspect) : null;
-    case "preset":
-      return registry.framingBounds
-        ? computeCameraGoal(registry.framingBounds, presetDirection(target.preset), camera.fov, aspect)
-        : null;
+    case "preset": {
+      const bounds = (activeNames ? structuresBounds(registry, activeNames) : null) ?? registry.framingBounds;
+      return bounds ? computeCameraGoal(bounds, presetDirection(target.preset), camera.fov, aspect) : null;
+    }
     case "frame": {
       const bounds = structuresBounds(registry, target.names);
       if (!bounds) return null;
@@ -242,7 +258,15 @@ function resolveGoal(
 }
 
 /** OrbitControls plus smooth, cancellable camera transitions. */
-function CameraRig({ registry, request }: { registry: ModelRegistry | null; request: CameraRequest | null }) {
+function CameraRig({
+  registry,
+  request,
+  activeNames,
+}: {
+  registry: ModelRegistry | null;
+  request: CameraRequest | null;
+  activeNames: readonly string[] | null;
+}) {
   const camera = useThree((s) => s.camera);
   const size = useThree((s) => s.size);
   const controlsRef = useRef<ElementRef<typeof OrbitControls>>(null);
@@ -253,13 +277,13 @@ function CameraRig({ registry, request }: { registry: ModelRegistry | null; requ
   useEffect(() => {
     const controls = controlsRef.current;
     if (!request || !registry || !controls || !(camera instanceof THREE.PerspectiveCamera)) return;
-    const goal = resolveGoal(request, registry, camera, controls.target, aspectRef.current);
+    const goal = resolveGoal(request, registry, camera, controls.target, aspectRef.current, activeNames);
     if (!goal) return;
     if (request.immediate) {
       transition.current = null;
       camera.position.set(...goal.position);
       controls.target.set(...goal.target);
-      controls.update();
+      flushControls(controls);
       return;
     }
     transition.current = {
@@ -278,8 +302,13 @@ function CameraRig({ registry, request }: { registry: ModelRegistry | null; requ
     const eased = easeInOutCubic(t);
     camera.position.set(...lerpVec3(active.from.position, active.goal.position, eased));
     controls.target.set(...lerpVec3(active.from.target, active.goal.target, eased));
-    controls.update();
-    if (t >= 1) transition.current = null;
+    flushControls(controls);
+    if (t >= 1) {
+      camera.position.set(...active.goal.position);
+      controls.target.set(...active.goal.target);
+      flushControls(controls);
+      transition.current = null;
+    }
   });
 
   return (
@@ -288,10 +317,16 @@ function CameraRig({ registry, request }: { registry: ModelRegistry | null; requ
       makeDefault
       enableDamping
       dampingFactor={0.12}
-      minDistance={0.03}
+      minDistance={0.005}
       maxDistance={15}
       onStart={() => {
-        // The user took over: cancel any running transition immediately.
+        // The user took over: snap the pivot to the goal so it is never stranded mid-transition, then cancel.
+        const controls = controlsRef.current;
+        const active = transition.current;
+        if (controls && active) {
+          controls.target.set(...active.goal.target);
+          flushControls(controls);
+        }
         transition.current = null;
       }}
     />

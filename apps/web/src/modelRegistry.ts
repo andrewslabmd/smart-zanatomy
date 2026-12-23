@@ -69,7 +69,21 @@ function toVec3(v: THREE.Vector3): Vec3 {
   return [v.x, v.y, v.z];
 }
 
+const scratchVertex = new THREE.Vector3();
+
+/** Exact world-space bounds from the transformed vertices (a transformed local AABB overestimates rotated meshes). */
 export function meshWorldBounds(mesh: THREE.Mesh): Bounds | null {
+  mesh.updateWorldMatrix(true, false);
+  const position = mesh.geometry.getAttribute("position");
+  if (position && position.count > 0) {
+    scratchBox.makeEmpty();
+    for (let i = 0; i < position.count; i++) {
+      scratchVertex.fromBufferAttribute(position, i).applyMatrix4(mesh.matrixWorld);
+      scratchBox.expandByPoint(scratchVertex);
+    }
+    if (scratchBox.isEmpty()) return null;
+    return { min: toVec3(scratchBox.min), max: toVec3(scratchBox.max) };
+  }
   if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
   const local = mesh.geometry.boundingBox;
   if (!local || local.isEmpty()) return null;
