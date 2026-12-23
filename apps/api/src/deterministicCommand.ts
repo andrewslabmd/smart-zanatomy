@@ -36,6 +36,39 @@ export function withSideView(commands: readonly SceneCommand[], analysis: QueryA
   return [...commands, { type: "set_view", preset: side === "r" ? "right" : "left" }];
 }
 
+/** The surface of the cerebral cortex: gyri and sulci. */
+const CORTICAL_SURFACE_WORD = /\b(?:gyr(?:us|i)|sulc(?:us|i))\b/i;
+
+/** The raw name of the core of one cerebral hemisphere, the only mesh of the model that has the shape of a whole hemisphere. */
+function hemisphereCoreName(side: string): string {
+  return `White matter of telencephalon.${side}`;
+}
+
+/**
+ * Isolated gyri and sulci float as unrelated fragments in an empty scene: the side, the lobe and the position in the
+ * brain cannot be read from them. An `isolate` command whose names are all cortical surface structures (at least two,
+ * every one sided) is followed by a `show` of the hemisphere core of each side it covers, so the isolated cortex
+ * keeps the shape of its hemisphere to sit on. The core is only added when the catalog has it, and never outweighs
+ * the structures asked for (at most one context name per two asked). The structures asked for stay the selection
+ * and the framing of the camera. Every name is an exact raw catalog name.
+ */
+export function withCorticalContext(commands: readonly SceneCommand[], catalog: Catalog): SceneCommand[] {
+  const result: SceneCommand[] = [];
+  for (const command of commands) {
+    result.push(command);
+    if (command.type !== "isolate" || command.names.length < 2) continue;
+    if (!command.names.every((name) => CORTICAL_SURFACE_WORD.test(name))) continue;
+    const sides = new Set(command.names.map((name) => sideOfRawName(name)));
+    if (sides.has(null)) continue;
+    const context = [...sides]
+      .map((side) => hemisphereCoreName(side as string))
+      .filter((name) => catalog.names.has(name) && !command.names.includes(name));
+    if (context.length === 0 || context.length * 2 > command.names.length) continue;
+    result.push({ type: "show", names: context });
+  }
+  return result;
+}
+
 /** Whether raw names cover both the left and the right side of a structure. */
 export function coversBothSides(names: readonly string[]): boolean {
   const sides = new Set(names.map((name) => sideOfRawName(name)));
@@ -201,11 +234,12 @@ function exactList(analysis: QueryAnalysis, catalog: Catalog, groups?: GroupReso
 }
 
 /**
- * Vessels, nerves and the connective structures of joints (ligaments, tendons, bursae, menisci, capsules): thin,
- * deep structures that outer tissue (muscle, fascia, skin) hides when merely faded.
+ * Vessels, nerves, the connective structures of joints (ligaments, tendons, bursae, menisci, capsules) and the
+ * parts of the brain (gyri, sulci, nuclei, ganglia): thin or enclosed, deep structures that outer tissue (muscle,
+ * fascia, skin, skull) hides when merely faded.
  */
 const DEEP_STRUCTURE_WORD =
-  /\b(?:arter(?:y|ies)|veins?|nerves?|vessels?|plexus|plexuses|trunks?|ligaments?|tendons?|bursae?|menisc(?:us|i)|capsules?)\b/i;
+  /\b(?:arter(?:y|ies)|veins?|nerves?|vessels?|plexus|plexuses|trunks?|ligaments?|tendons?|bursae?|menisc(?:us|i)|capsules?|gyr(?:us|i)|sulc(?:us|i)|nucle(?:us|i)|gangli(?:on|a))\b/i;
 
 function isDeepStructure(rawName: string): boolean {
   return DEEP_STRUCTURE_WORD.test(rawName);

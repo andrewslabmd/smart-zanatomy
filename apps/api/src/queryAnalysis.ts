@@ -407,6 +407,8 @@ const GLOSSARY: readonly { stems: readonly string[]; en: readonly string[] }[] =
   { stems: ["anterior", "anterieur", "anteriore", "vorder"], en: ["anterior"] },
   { stems: ["posterior", "posterieur", "posteriore", "hinter"], en: ["posterior"] },
   { stems: ["medio", "medial", "mediale", "mittl"], en: ["medial", "middle"] },
+  // Latin / foreign "middle" ("medius", "moyen", "mediano"): the raw names spell it "middle".
+  { stems: ["medius", "media", "medium", "moyen", "mediano", "mittel"], en: ["middle"] },
   { stems: ["lateral", "laterale", "seitlich"], en: ["lateral"] },
   { stems: ["profund", "profond", "profondo", "tief"], en: ["deep"] },
   // Size qualifiers: raw names spell them in English ("short") or Latin ("brevis").
@@ -507,6 +509,8 @@ export function wordVariants(word: string): string[] {
   if (word.length > 4 && word.endsWith("es")) variants.add(word.slice(0, -2));
   if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss")) variants.add(word.slice(0, -1));
   if (word.length > 3 && word.endsWith("os")) variants.add(word.slice(0, -2));
+  // French masculine plural adjectives ("frontaux", "occipitaux") against the English "-al" ones.
+  if (word.length > 5 && word.endsWith("aux")) variants.add(`${word.slice(0, -3)}al`);
   if (word.length > 3 && word.endsWith("i")) {
     variants.add(`${word.slice(0, -1)}us`);
     variants.add(`${word.slice(0, -1)}a`);
@@ -862,6 +866,25 @@ function shareCoordinatedHead(clauses: readonly Clause[]): void {
 }
 
 /**
+ * A list of structures names the head once and then only the qualifiers ("Gyrus temporalis superior, medius and
+ * inferior"): a clause of qualifiers only that directly follows a clause with both a qualifier and a head receives the
+ * head concepts of that clause. Clauses are completed in order, so a whole list of qualifiers shares the head. A clause
+ * with a verb of its own starts another request and keeps what it said.
+ */
+function shareLeadingHead(clauses: readonly Clause[]): void {
+  for (let position = 1; position < clauses.length; position++) {
+    const clause = clauses[position];
+    const previous = clauses[position - 1];
+    if (clause === undefined || previous === undefined || !isQualifierOnly(clause.phrase)) continue;
+    if (previous.phrase.branches.length > 0 || previous.phrase.anaphoric) continue;
+    if (detectIntent(clause.tokens.filter((token) => !ONLY_WORDS.has(token))) !== null) continue;
+    const head = previous.phrase.concepts.filter((concept) => !isQualifierConcept(concept));
+    if (head.length === 0 || head.length === previous.phrase.concepts.length) continue;
+    clause.phrase.concepts.push(...head.map((concept) => [...concept]));
+  }
+}
+
+/**
  * English words of the categories raw names end with ("Temporalis muscle", "Femoral artery"): a noun of one of them
  * is the head noun of a structure, not its identity.
  */
@@ -890,6 +913,65 @@ function shareCategoryNoun(clauses: readonly Clause[]): void {
     if (next.phrase.branches.length > 0 || next.phrase.anaphoric || detectIntent(next.tokens.filter((token) => !ONLY_WORDS.has(token))) !== null) continue;
     const noun = next.phrase.concepts.find((concept) => isCategoryConcept(concept) && (concept[0] ?? "").endsWith("s"));
     if (noun !== undefined && next.phrase.concepts.length > 1) phrase.concepts.push([...noun]);
+  }
+}
+
+/** Class nouns other than the categories above that head a structure's name ("frontal gyrus", "occipital lobe"). */
+const CLASS_NOUN_WORDS = new Set(["gyrus", "sulcus", "lobe", "lobule", "fissure", "nucleus", "ganglion", "ventricle"]);
+
+function isHeadNounConcept(concept: readonly string[]): boolean {
+  return isCategoryConcept(concept) || concept.some((alternative) => CLASS_NOUN_WORDS.has(alternative));
+}
+
+function hasOwnVerb(clause: Clause): boolean {
+  return detectIntent(clause.tokens.filter((token) => !ONLY_WORDS.has(token))) !== null;
+}
+
+/** A clause that names a structure in plain words: no alias with several readings, no pronoun. */
+function isPlainClause(clause: Clause): boolean {
+  const { phrase } = clause;
+  return phrase.branches.length === 0 && !phrase.anaphoric && phrase.concepts.length > 0;
+}
+
+/** Where the run of qualifier concepts that closes a list of concepts starts (the length when it has none). */
+function trailingQualifierStart(concepts: readonly (readonly string[])[]): number {
+  let start = concepts.length;
+  while (start > 0 && isQualifierConcept(concepts[start - 1] ?? [])) start--;
+  return start;
+}
+
+/**
+ * A head noun named once and a qualifier said once for a whole coordination of modifiers ("gyrus frontal and
+ * occipital inferior", "nervio craneal y espinal superior"): the last clause is modifiers followed by qualifiers, the
+ * clauses before it that carry no qualifier are modifiers only, and the first of them also carries the head noun. Every
+ * clause of the list then gets the head noun and the qualifiers it lacks, in the order of the full structure. A
+ * qualifier that comes first in its clause ("the long head of the triceps") is not a trailing one, a clause with a
+ * verb of its own starts another request, and nothing is shared without a head noun to share.
+ */
+function distributeTrailingQualifiers(clauses: readonly Clause[]): void {
+  for (let closing = 1; closing < clauses.length; closing++) {
+    const last = clauses[closing];
+    if (last === undefined || !isPlainClause(last) || hasOwnVerb(last)) continue;
+    const start = trailingQualifierStart(last.phrase.concepts);
+    if (start === 0 || start === last.phrase.concepts.length) continue;
+    if (last.phrase.concepts.slice(0, start).some(isHeadNounConcept)) continue;
+    const qualifiers = last.phrase.concepts.slice(start);
+    const members: Clause[] = [];
+    let source: Clause | undefined;
+    for (let position = closing - 1; position >= 0; position--) {
+      const clause = clauses[position];
+      if (clause === undefined || !isPlainClause(clause) || clause.phrase.concepts.some(isQualifierConcept)) break;
+      if (clause.phrase.concepts.some(isHeadNounConcept)) {
+        if (clause.phrase.concepts.some((concept) => !isHeadNounConcept(concept))) source = clause;
+        break;
+      }
+      if (hasOwnVerb(clause)) break;
+      members.push(clause);
+    }
+    if (source === undefined) continue;
+    const heads = source.phrase.concepts.filter(isHeadNounConcept);
+    for (const clause of [...members, last]) clause.phrase.concepts.unshift(...heads.map((concept) => [...concept]));
+    for (const clause of [source, ...members]) clause.phrase.concepts.push(...qualifiers.map((concept) => [...concept]));
   }
 }
 
@@ -979,6 +1061,8 @@ export function analyseQuery(message: string): QueryAnalysis {
   let previousIntent: Intent | null = null;
   const clauses: Clause[] = splitPhrases(entityText(message, intent)).map((tokens) => ({ tokens, phrase: analysePhrase(tokens) }));
   shareCoordinatedHead(clauses);
+  shareLeadingHead(clauses);
+  distributeTrailingQualifiers(clauses);
   shareCategoryNoun(clauses);
   for (const [position, clause] of clauses.entries()) {
     const { tokens, phrase } = clause;

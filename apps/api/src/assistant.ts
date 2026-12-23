@@ -19,6 +19,7 @@ import {
   planDeterministicCommand,
   restrictToGrounded,
   solidifyFocus,
+  withCorticalContext,
   withSideView,
 } from "./deterministicCommand.js";
 import type { Catalog, CatalogItem } from "./glbCatalog.js";
@@ -360,7 +361,7 @@ export async function handleChat(
       planDeterministicCommand(analysis, catalog, groups) ??
       planAliasCommand(analysis, request.message, catalog, knowledge.aliases);
     if (plan !== null && plan.commands.every(hasNames)) {
-      const planned = withSideView(plan.commands, analysis);
+      const planned = withCorticalContext(withSideView(plan.commands, analysis), catalog);
       return {
         status: 200,
         body: {
@@ -376,7 +377,10 @@ export async function handleChat(
   const grounded = groundedNames(analysis, catalog, groups);
   const restricted = grounded === null ? resolved.commands : restrictToGrounded(resolved.commands, grounded);
   // A command on any member of a resolved group carries every member of it.
-  const commands = withSideView(solidifyFocus(expandToGroups(restricted, groups), analysis, groups, catalog), analysis);
+  const commands = withCorticalContext(
+    withSideView(solidifyFocus(expandToGroups(restricted, groups), analysis, groups, catalog), analysis),
+    catalog,
+  );
   return {
     status: 200,
     body: {
