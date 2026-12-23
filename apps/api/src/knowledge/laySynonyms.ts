@@ -26,7 +26,8 @@ export const LAY_SYNONYMS: readonly LaySynonym[] = [
   { terms: ["cheekbone", "cheek bone", "malar bone"], targets: ["Zygomatic bone"] },
   { terms: ["pelvic bone", "innominate bone", "haunch bone"], targets: ["Hip bone"] },
   { terms: ["backbone", "spine", "spinal column"], targets: ["Vertebral column"] },
-  { terms: ["heel bone"], targets: ["Calcaneus"] },
+  // The heel is the calcaneus; Spanish / French "talon" and Italian "tallone" must not be read as "talus" by the fuzzy layer.
+  { terms: ["heel bone", "heel", "talon", "tallone", "calcanhar", "calcanar", "ferse", "fersenbein"], targets: ["Calcaneus"] },
   { terms: ["ankle bone"], targets: ["Talus"] },
   { terms: ["wrist bones"], targets: ["Carpal bones"] },
   { terms: ["finger bones", "hand phalanges"], targets: ["Phalanges of hand"] },

@@ -8,9 +8,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AliasIndex } from "./aliasIndex.js";
 import { closestKeys } from "./aliasResolver.js";
-import { aliasKey, compareStrings, singularVariants, wordsOf } from "./aliasText.js";
+import { aliasKey, aliasKeyOf, compareStrings, isFunctionWord, singularVariants, stemWord, wordsOf } from "./aliasText.js";
 import { groupIdOf, groupKey, parseGroupData, type Group, type GroupData } from "./buildGroups.js";
 import { fuzzyMatch, MIN_FUZZY_LENGTH } from "./fuzzy.js";
+import { LAY_SYNONYMS } from "./laySynonyms.js";
 import { GROUP_PARTS, GROUP_SYNONYMS, type GroupParts, type GroupSynonym } from "./groupSynonyms.js";
 
 export type { Group, GroupData } from "./buildGroups.js";
@@ -40,16 +41,48 @@ export const EMPTY_GROUP_DATA: GroupData = {
 
 const MAX_FUZZY_GROUPS = 4;
 
+/** Shortest uninterrupted shared start that makes two words one stem ("larynx" / "laryngeal"). */
+const MIN_STEM_PREFIX = 5;
+/** Longest run of words of a request that is read as one lay / foreign term when substituted. */
+const MAX_SUBSTITUTED_WORDS = 4;
+/** A term that many structures share is no synonym of any of them. */
+const MAX_SUBSTITUTE_TERMS = 3;
+const MAX_WORD_VARIANTS = 24;
+
+/**
+ * Whether two words are the same word for the purpose of naming a group: equal, a plural reading of each
+ * other, or a noun and its adjective sharing a stem that covers all but at most the last letter of the shorter
+ * one ("larynx" / "laryngeal", "thorax" / "thoracic"; never "intercostal" / "internal").
+ */
+export function sameWordStem(a: string, b: string): boolean {
+  if (a === b || stemWord(a) === stemWord(b)) return true;
+  const shorter = Math.min(a.length, b.length);
+  let shared = 0;
+  while (shared < shorter && a[shared] === b[shared]) shared++;
+  return shared >= MIN_STEM_PREFIX && shared >= shorter - 1;
+}
+
+function wordKey(word: string): string {
+  return stemWord(word).slice(0, MIN_STEM_PREFIX);
+}
+
+/** The words of a text that carry meaning (articles and prepositions removed), without repeats. */
+function contentWords(text: string): string[] {
+  return [...new Set(wordsOf(text).filter((word) => !isFunctionWord(word)))];
+}
+
 export class GroupIndex {
   readonly groups: readonly Group[];
   private readonly byId = new Map<string, Group>();
   private readonly idsByAliasKey = new Map<string, string[]>();
   private containing: Map<string, Group[]> | null = null;
+  private wordTable: { words: string[][]; byKey: Map<string, number[]> } | null = null;
 
   constructor(
     readonly data: GroupData,
     private readonly synonyms: readonly GroupSynonym[] = [],
     private readonly parts: readonly GroupParts[] = [],
+    private readonly laySynonyms: readonly GroupSynonym[] = [],
   ) {
     this.groups = data.groups;
     for (const group of data.groups) {
@@ -146,6 +179,85 @@ export class GroupIndex {
       if (found.length > 0) return found;
     }
     return [];
+  }
+
+  /**
+   * Groups a word or phrase designates as a lay or foreign term only: a synonym of the group data or the alias
+   * index ("talon" for the calcaneus), never the group's own name. Empty when the text is no such term.
+   */
+  findByTerm(text: string, aliasIndex?: AliasIndex): Group[] {
+    const key = aliasKey(text);
+    return key.length === 0 ? [] : unique(this.viaSynonyms(key, aliasIndex));
+  }
+
+  /**
+   * Groups whose name is made of the same words as a phrase, in any order ("muscles of the larynx" is the
+   * "Laryngeal muscles"). A word is the same as another one when `sameWordStem`; a run of words that is a lay or
+   * foreign term of the alias index ("voice box") may stand for the words of its canonical term ("larynx"). Both
+   * the phrase and the group name must have at least two words: a single word is the exact lookup's business.
+   */
+  findByWords(text: string, aliasIndex?: AliasIndex): Group[] {
+    const words = contentWords(text);
+    if (words.length < 2) return [];
+    const table = this.words();
+    for (const variant of this.wordVariants(words, aliasIndex)) {
+      const candidates = new Set<number>();
+      for (const word of variant) for (const at of table.byKey.get(wordKey(word)) ?? []) candidates.add(at);
+      const found = [...candidates].sort((a, b) => a - b).flatMap((at) => {
+        const group = this.groups[at];
+        const own = table.words[at];
+        if (group === undefined || own === undefined) return [];
+        const covered = variant.every((word) => own.some((other) => sameWordStem(word, other)));
+        return covered && own.every((other) => variant.some((word) => sameWordStem(word, other))) ? [group] : [];
+      });
+      if (found.length > 0) return unique(found);
+    }
+    return [];
+  }
+
+  /**
+   * The word lists a phrase can be read as: its own words first, then each run of its words that is a lay or
+   * foreign term, replaced by the words of what it designates: the canonical term of an alias, or the group a
+   * synonym of the group data or of the lay data targets.
+   */
+  private wordVariants(words: readonly string[], aliasIndex?: AliasIndex): string[][] {
+    const variants: string[][] = [[...words]];
+    for (let length = Math.min(MAX_SUBSTITUTED_WORDS, words.length); length >= 1; length--) {
+      for (let start = 0; start + length <= words.length; start++) {
+        const rest = [...words.slice(0, start), ...words.slice(start + length)];
+        for (const designated of this.designations(aliasKeyOf(words.slice(start, start + length)), aliasIndex)) {
+          const variant = [...new Set([...rest, ...contentWords(designated)])];
+          if (variants.length < MAX_WORD_VARIANTS) variants.push(variant);
+        }
+      }
+    }
+    return variants;
+  }
+
+  /** The names (canonical terms, group names) a lay or foreign key designates; none for an ambiguous key. */
+  private designations(key: string, aliasIndex?: AliasIndex): string[] {
+    const names: string[] = [];
+    const ids = aliasIndex?.lookup(key) ?? [];
+    if (ids.length > 0 && ids.length <= MAX_SUBSTITUTE_TERMS) {
+      for (const id of ids) names.push(aliasIndex?.terms[id]?.en ?? "");
+    }
+    for (const synonym of [...this.synonyms, ...this.laySynonyms]) {
+      if (synonym.terms.some((term) => aliasKey(term) === key)) names.push(...synonym.targets);
+    }
+    return names.filter((name) => name.length > 0);
+  }
+
+  private words(): { words: string[][]; byKey: Map<string, number[]> } {
+    if (this.wordTable === null) {
+      const byKey = new Map<string, number[]>();
+      const words = this.groups.map((group, at) => {
+        const own = contentWords(group.name);
+        if (own.length >= 2) for (const key of new Set(own.map(wordKey))) byKey.set(key, [...(byKey.get(key) ?? []), at]);
+        return own;
+      });
+      this.wordTable = { words, byKey };
+    }
+    return this.wordTable;
   }
 
   /**
@@ -261,6 +373,6 @@ let cachedIndex: GroupIndex | null = null;
 
 /** The group index of the repository (generated data plus the group synonyms), read once. */
 export function loadGroupIndex(): GroupIndex {
-  cachedIndex ??= new GroupIndex(readGroupData(), GROUP_SYNONYMS, GROUP_PARTS);
+  cachedIndex ??= new GroupIndex(readGroupData(), GROUP_SYNONYMS, GROUP_PARTS, LAY_SYNONYMS);
   return cachedIndex;
 }

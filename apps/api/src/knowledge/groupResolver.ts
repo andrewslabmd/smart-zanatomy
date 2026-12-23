@@ -5,11 +5,16 @@
  * when the model really has them, and the laterality of the phrase selects the `.l` / `.r` (and "left" /
  * "right" named) members.
  *
- * A phrase is looked up in three tiers, the first with a result wins:
+ * A phrase is looked up in tiers, the first with a result wins:
  *  1. exact: its words (each concept's typed spelling, translations and plural readings, misspellings read
  *     through the catalog) as a group name, plural / singular reading, or lay synonym;
  *  2. prefix: a group whose name starts with those words ("thoracic" -> "Thoracic skeleton");
- *  3. fuzzy: the closest group name or alias spelling of the typed words (edit distance, trigram, Soundex).
+ *  3. words: a group named with the same words in any order ("muscles of the larynx"), a lay or foreign term
+ *     standing for a canonical one ("voice box" for "larynx");
+ *  4. head: for a phrase with a relative clause ("the X that does Y"), the exact / words reading of X alone,
+ *     when X names at least two concepts;
+ *     4b. the same exact reading of the phrase without its "bone" noun ("hueso del talon" is the heel);
+ *  5. fuzzy: the closest group name or alias spelling of the typed words (edit distance, trigram, Soundex).
  * A phrase that is exactly the name of a raw structure is no group request at all (catalog layer).
  * A phrase that no group designates, or that points back to an earlier entity, is left to the other layers.
  */
@@ -21,7 +26,7 @@ import type { Group } from "./buildGroups.js";
 import type { GroupIndex } from "./groupIndex.js";
 import { sideOfRawName } from "./laterality.js";
 
-export type GroupMatchMethod = "exact" | "prefix" | "fuzzy";
+export type GroupMatchMethod = "exact" | "prefix" | "words" | "head" | "fuzzy";
 
 export interface ResolvedGroup {
   id: string;
@@ -77,15 +82,67 @@ function firstFound(texts: readonly string[], lookup: (text: string) => Group[])
   return [];
 }
 
+/**
+ * The groups designated by the head of a phrase that goes on with a relative clause ("the X that does Y"):
+ * the clause says what X does, which no group name holds. Only a head of at least two concepts that is not
+ * a raw structure itself counts, and only its exact and same-words readings: a one-word head ("the muscles")
+ * is a category, not a structure, and the model reads the clause.
+ */
+function findHeadGroups(phrase: QueryPhrase, catalog: Catalog, groups: GroupIndex, aliasIndex?: AliasIndex): Group[] {
+  const concepts = phrase.head ?? [];
+  if (concepts.length < 2) return [];
+  const head: QueryPhrase = { side: phrase.side, concepts };
+  if (catalog.resolveExactEntity(head, Number.POSITIVE_INFINITY).length > 0) return [];
+  const texts = spellings(catalog.correctPhrase(head).concepts);
+  const exact = firstFound(texts, (text) => groups.find(text, aliasIndex, false));
+  return exact.length > 0 ? exact : firstFound(texts, (text) => groups.findByWords(text, aliasIndex));
+}
+
+/** Spellings of the category noun "bone" in the concept alternatives of a phrase (see `GLOSSARY` of the query analysis). */
+const BONE_WORDS: ReadonlySet<string> = new Set(["bone", "bones"]);
+
+/**
+ * The groups a phrase designates once its "bone" noun is left out ("the bone of the heel" is the heel, which
+ * is a bone): a lay or foreign word for a bone is a complete designation, the noun only repeats its category.
+ * Only the exact reading counts, and only when a noun was really dropped and a concept is left.
+ */
+function findWithoutCategoryNoun(
+  phrase: QueryPhrase,
+  catalog: Catalog,
+  groups: GroupIndex,
+  aliasIndex?: AliasIndex,
+): Group[] {
+  const concepts = catalog.correctPhrase(phrase).concepts;
+  const rest = concepts.filter((concept) => !concept.some((alternative) => BONE_WORDS.has(alternative)));
+  if (rest.length === 0 || rest.length === concepts.length) return [];
+  return firstFound(spellings(rest), (text) => groups.find(text, aliasIndex, false));
+}
+
 function findGroups(phrase: QueryPhrase, catalog: Catalog, groups: GroupIndex, aliasIndex?: AliasIndex): Found | null {
-  const texts = spellings(catalog.correctPhrase(phrase).concepts);
+  const corrected = catalog.correctPhrase(phrase);
+  const texts = spellings(corrected.concepts);
   // A phrase that is exactly the name of some raw structure is that structure (not the group that merely
   // owns it and its branches): the catalog layer answers it.
-  if (catalog.resolveExactEntity(phrase, Number.POSITIVE_INFINITY).length > 0) return null;
+  const entity = catalog.resolveExactEntity(phrase, Number.POSITIVE_INFINITY);
+  if (entity.length > 0) {
+    // A word the catalog does not know is read as a misspelling of its closest raw word ("talon" -> "talus"),
+    // which makes the phrase look like a raw structure. When the typed words are a lay or foreign term of a
+    // group ("talon" is the heel) that shares no structure with that respelling, the designation wins.
+    const respelled = corrected.concepts.some((concept, at) => concept.length !== phrase.concepts[at]?.length);
+    const lay = respelled ? firstFound(spellings(phrase.concepts), (text) => groups.findByTerm(text, aliasIndex)) : [];
+    const members = new Set(lay.flatMap((group) => groups.wholeMembers(group)));
+    return lay.length > 0 && !entity.some((item) => members.has(item.name)) ? { method: "exact", groups: lay } : null;
+  }
   const exact = firstFound(texts, (text) => groups.find(text, aliasIndex, false));
   if (exact.length > 0) return { method: "exact", groups: exact };
   const prefix = firstFound(texts, (text) => groups.find(text, aliasIndex, true));
   if (prefix.length > 0) return { method: "prefix", groups: prefix };
+  const sameWords = firstFound(texts, (text) => groups.findByWords(text, aliasIndex));
+  if (sameWords.length > 0) return { method: "words", groups: sameWords };
+  const head = findHeadGroups(phrase, catalog, groups, aliasIndex);
+  if (head.length > 0) return { method: "head", groups: head };
+  const bare = findWithoutCategoryNoun(phrase, catalog, groups, aliasIndex);
+  if (bare.length > 0) return { method: "words", groups: bare };
   const typed = phrase.concepts.map((concept) => concept[0] ?? "").join(" ");
   const fuzzy = groups.fuzzyFind(typed, aliasIndex);
   return fuzzy.length > 0 ? { method: "fuzzy", groups: fuzzy } : null;

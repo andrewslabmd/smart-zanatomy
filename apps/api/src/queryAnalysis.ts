@@ -29,6 +29,12 @@ export interface QueryPhrase {
    * part of that entity, so the part must also match these concepts when the catalog allows it.
    */
   context?: string[][];
+  /**
+   * The concepts that precede a relative clause ("the X that does Y": the concepts of X). Set only when the
+   * phrase has a relative clause with concepts of its own; `concepts` still holds the whole phrase. The clause
+   * describes what X does, not what X is, so the group layer may read the head alone as a last resort.
+   */
+  head?: string[][];
 }
 
 export interface QueryAnalysis {
@@ -97,6 +103,16 @@ const PRONOUNS = new Set([
   "its", "his", "her", "their", "seine", "seinen", "seinem", "seiner", "seines", "ihre", "ihren", "ihrem",
   "ihrer", "ihres", "dessen", "deren", "su", "sus", "son", "sa", "ses", "leur", "leurs", "suo", "sua", "suoi",
   "sue", "seu", "seus", "suas",
+]);
+
+/**
+ * Relative pronouns: the words after one describe a function or a relation of the structure named before it
+ * ("the muscles that tense ..."), they do not name it.
+ */
+const RELATIVE_WORDS = new Set([
+  "that", "which", "who", "whom", "whose", "que", "cual", "cuales", "quien", "quienes", "cuyo", "cuya", "cuyos",
+  "cuyas", "qui", "dont", "lequel", "laquelle", "lesquels", "lesquelles", "che", "cui", "quale", "quali", "welche",
+  "welcher", "welches", "welchen", "qual", "quais",
 ]);
 
 /** Prepositions meaning "with": they join two entities when a possessive pronoun follows ("X with its branch"). */
@@ -682,6 +698,8 @@ interface AnalysedPhrase extends QueryPhrase {
   anaphoric: boolean;
   /** Aliases with several expansions: the phrase designates the union of one expansion per alias. */
   branches: readonly EntityAlias[];
+  /** The concepts before a relative clause (see `QueryPhrase.head`). */
+  head?: string[][];
 }
 
 function analysePhrase(tokens: readonly string[]): AnalysedPhrase {
@@ -692,10 +710,16 @@ function analysePhrase(tokens: readonly string[]): AnalysedPhrase {
   const branches: EntityAlias[] = [];
   const seen = new Set<string>();
   const compounds = findCompounds(tokens);
+  // Number of concepts met before the first relative pronoun that follows a structure.
+  let headSize: number | null = null;
   for (const [position, token] of tokens.entries()) {
     const compound = compounds.concepts.get(position);
     if (compound !== undefined) concepts.push(compound);
     if (compounds.consumed.has(position)) continue;
+    if (RELATIVE_WORDS.has(token) && !ALIAS_BY_KEY.has(token)) {
+      if (headSize === null && concepts.length > 0) headSize = concepts.length;
+      continue;
+    }
     const alias = ALIAS_BY_KEY.get(token);
     if (alias !== undefined) {
       if (seen.has(token)) continue;
@@ -728,7 +752,8 @@ function analysePhrase(tokens: readonly string[]): AnalysedPhrase {
   }
   // Both sides named (or asked for) means no side filter at all.
   const only = sides.size === 1 && !bilateral ? [...sides][0] : undefined;
-  return { side: only ?? null, concepts, sides, bilateral, anaphoric, branches };
+  const head = headSize !== null && concepts.length > headSize ? concepts.slice(0, headSize).map((concept) => [...concept]) : undefined;
+  return { side: only ?? null, concepts, sides, bilateral, anaphoric, branches, ...(head === undefined ? {} : { head }) };
 }
 
 /** Verb tokens carry no anatomical meaning. */
@@ -935,6 +960,7 @@ export function analyseQuery(message: string): QueryAnalysis {
     const groupSides = new Set(sides);
     for (const concepts of expandBranches(phrase.concepts, phrase.branches)) {
       const entry: QueryPhrase = { side, concepts, intent: phraseIntent };
+      if (phrase.head !== undefined && phrase.branches.length === 0) entry.head = phrase.head;
       if (phrase.anaphoric && anchor !== null) {
         entry.context = anchor.concepts;
         if (sides.size === 0 && !bilateral) {

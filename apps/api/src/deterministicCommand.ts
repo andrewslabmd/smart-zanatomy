@@ -160,9 +160,13 @@ export function restrictToGrounded(commands: readonly SceneCommand[], grounded: 
  * Completes the commands of the model to whole anatomical groups: a command naming any member of a group
  * resolved for the request carries every member of it (the model may have copied only some). Commands that
  * touch no resolved group, and commands without names, are left alone. Names are only ever added from groups.
+ * A group read from the head of a phrase with a relative clause ("the X that does Y") is not completed: the
+ * model read the clause and may have narrowed it on purpose.
  */
 export function expandToGroups(commands: readonly SceneCommand[], groups: GroupResolution): SceneCommand[] {
-  const lists = groups.phrases.flatMap((entry) => (entry === null ? [] : [entry.names]));
+  const lists = groups.phrases.flatMap((entry) =>
+    entry === null || entry.groups.every((group) => group.method === "head") ? [] : [entry.names],
+  );
   return commands.flatMap((command): SceneCommand[] => {
     if (!hasNames(command)) return [command];
     const own = new Set(command.names);
